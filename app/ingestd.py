@@ -59,7 +59,7 @@ PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.6.9'
+VERSION = '1.7.0'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -834,379 +834,262 @@ def watcher():
 
 # ----------------------------------------------------------------- web UI
 
-PAGE = r"""<!doctype html><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
+PAGE = r"""<!doctype html><html lang=en><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=theme-color content="#05040a">
 <title>NZ-INGEST</title>
+<link rel=icon href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 fill=%22%2300f0ff%22/%3E%3Cpath d=%22M8 2v8M4 7l4 4 4-4M3 14h10%22 fill=%22none%22 stroke=%22%2305040a%22 stroke-width=%222%22/%3E%3C/svg%3E">
+<link rel=preconnect href="https://fonts.googleapis.com">
+<link rel=stylesheet href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=JetBrains+Mono:wght@400;600;800&display=swap">
 <style>
 /* ---------------------------------------------------------------------------
-   Ferrix panel. Deliberately dark-only: the whole design is backlit acrylic
-   on black, and a light variant would be a different object. Every colour is
-   stated explicitly rather than inherited.
+   The netrunner look: same palette, type, cut corners and strip as the panel
+   this app sits next to. Dark-only on purpose. Colour is status: cyan is
+   fine, yellow is running or waiting for you, magenta is damage.
+   One screen that stands still on a computer; only lists scroll. Under
+   960px the panels stack and the page scrolls like any other.
    --------------------------------------------------------------------------- */
 :root{
-  --void:#06060a; --plate:#0c0c11; --inset:#101017; --bezel:#191920;
-  --edge:#262630; --edge2:#33333f;
-  --ink:#e8ecf4; --dim:#7e8494; --faint:#4b5060;
-  --cyan:#3ad0ff; --amber:#ffc63f; --orange:#ff7d24; --red:#ff3b3b;
-  --white:#f4f7ff;
-  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-  --disp:"Helvetica Neue",Inter,system-ui,-apple-system,sans-serif;
+  --bg:#05040a; --cyan:#00f0ff; --mag:#ff2a6d; --yel:#f9f002; --vio:#b967ff;
+  --org:#ff9f1c; --txt:#d7dcff; --dim:#8a8eb3; --faint:#2a2744; --cut:10px;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --disp:"Chakra Petch","JetBrains Mono",ui-monospace,monospace;
+  --st:env(safe-area-inset-top,0px); --sb:env(safe-area-inset-bottom,0px);
 }
-*{box-sizing:border-box}
-html{background:var(--void)}
-body{margin:0;background:
-  radial-gradient(1200px 700px at 50% -10%,#12121a 0%,#06060a 70%);
-  color:var(--ink);font:13px/1.55 var(--disp);
-  -webkit-font-smoothing:antialiased;min-height:100vh}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+html{background:var(--bg)}
+body{color:var(--txt);font:13px/1.5 var(--mono);height:100vh;height:calc(100dvh - var(--under,0px));
+  display:flex;flex-direction:column;overflow:hidden;background:var(--bg);
+  background-image:radial-gradient(ellipse at 20% -10%,rgba(185,103,255,.18),transparent 55%),
+    linear-gradient(rgba(0,240,255,.035) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(0,240,255,.035) 1px,transparent 1px);
+  background-size:auto,32px 32px,32px 32px}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:9;
+  background:repeating-linear-gradient(rgba(0,0,0,.16) 0 1px,transparent 1px 3px)}
 a{color:inherit;text-decoration:none}
 
-/* ---- chassis ---- */
-.chassis{max-width:1120px;margin:0 auto;padding:22px 14px 70px}
-.panel{position:relative;background:linear-gradient(#131319,#0b0b10);
-  border:1px solid var(--edge);border-radius:16px;
-  box-shadow:0 0 0 1px #000 inset,0 24px 70px rgba(0,0,0,.75),
-             0 1px 0 rgba(255,255,255,.05) inset;
-  padding:20px 20px 16px}
-.screw{position:absolute;width:9px;height:9px;border-radius:50%;
-  background:radial-gradient(circle at 35% 30%,#5c5f6b,#20222a 60%,#0a0a0e);
-  box-shadow:0 1px 1px rgba(0,0,0,.8),0 0 0 1px #000}
-.screw.tl{left:9px;top:9px}.screw.tr{right:9px;top:9px}
-.screw.bl{left:9px;bottom:9px}.screw.br{right:9px;bottom:9px}
+/* ---- strip and foot ---- */
+.strip{flex:none;display:flex;align-items:center;gap:14px;min-height:calc(24px + var(--st));
+  padding:var(--st) 16px 0;background:var(--cyan);color:#021014;white-space:nowrap}
+.strip b{font:700 13px/1 var(--disp);letter-spacing:.14em;text-transform:uppercase}
+.strip span{font:600 11px/1.25 var(--mono);opacity:.85;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.strip em{margin-left:auto;font:700 11px/1 var(--disp);letter-spacing:.2em}
+.strip.run{background:var(--yel)}
+.strip.lost{background:#1a0010;color:var(--mag);box-shadow:inset 0 0 0 1px var(--mag)}
+.strip i{position:relative;flex:0 1 220px;height:8px;background:rgba(2,16,20,.25)}
+.strip i:before{content:"";position:absolute;inset:0;width:var(--w,0%);background:#021014;transition:width .4s}
+.foot{flex:none;display:flex;gap:8px 14px;align-items:center;margin:0 14px;padding:5px 0 calc(6px + var(--sb));
+  border-top:1px solid var(--faint);color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden}
+.foot .ver{color:var(--yel);letter-spacing:.12em}
+.foot .btns{display:flex;gap:6px}.foot button{padding:3px 10px;font-size:11px;letter-spacing:.08em}
+.foot .where{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.foot .keys{margin-left:auto}
+.foot a{color:var(--cyan)}.foot a:hover{color:var(--yel)}
+kbd{font:inherit;color:var(--yel);border:1px solid var(--faint);padding:0 4px}
 
-/* ---- indicator head ---- */
-.head{display:flex;align-items:flex-start;gap:22px;flex-wrap:wrap;
-  padding:2px 4px 16px;border-bottom:1px solid var(--edge)}
-.tris{display:flex;gap:14px;align-items:flex-start}
-.tri{width:0;height:0;border-left:26px solid transparent;
-  border-right:26px solid transparent;position:relative;
-  transition:filter .4s,opacity .4s}
-.tri.down{border-top:34px solid currentColor;border-bottom:0}
-.tri.up{border-bottom:34px solid currentColor;border-top:0}
-.tri.off{opacity:.14;filter:none}
-.tri.on{opacity:1;filter:drop-shadow(0 0 14px currentColor)}
-.tri-w{color:var(--white)}.tri-a{color:var(--amber)}.tri-o{color:var(--orange)}
-.trilab{font:9px/1 var(--mono);letter-spacing:.18em;color:var(--dim);
-  text-align:center;margin-top:8px;width:52px}
-.mark{display:flex;gap:5px;align-items:center;margin-left:auto}
-.mark i{display:block;width:11px;height:46px;background:var(--cyan);
-  border-radius:2px;box-shadow:0 0 16px rgba(58,208,255,.7),
-  0 0 42px rgba(58,208,255,.28)}
-.mark i.s{height:26px}
-.wordmark{font:600 15px/1 var(--disp);letter-spacing:.34em;color:var(--ink);
-  margin-left:12px}
-.sub{font:10px/1.4 var(--mono);letter-spacing:.12em;color:var(--faint);
-  margin-top:5px}
+/* ---- panels ---- */
+#app{flex:1;min-height:0;padding:10px 14px;display:flex;flex-direction:column}
+.grid{flex:1;min-height:0;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr)}
+.col{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
+.panel{flex:none;padding:1px;min-height:0;
+  background:linear-gradient(135deg,rgba(0,240,255,.55),rgba(185,103,255,.25) 40%,rgba(255,42,109,.45));
+  clip-path:polygon(0 0,calc(100% - var(--cut)) 0,100% var(--cut),100% 100%,var(--cut) 100%,0 calc(100% - var(--cut)))}
+.panel>.in{height:100%;display:flex;flex-direction:column;background:#0c0a1b;padding:9px 14px 12px;
+  clip-path:polygon(0 0,calc(100% - var(--cut)) 0,100% var(--cut),100% 100%,var(--cut) 100%,0 calc(100% - var(--cut)))}
+.panel.grow{flex:1 1 0;min-height:120px}
+.panel.fit{flex:0 1 auto}
+.panel.hot{background:linear-gradient(135deg,var(--yel),rgba(185,103,255,.5) 50%,var(--yel))}
+.panel.bad{background:linear-gradient(135deg,var(--mag),rgba(185,103,255,.4) 60%,var(--mag))}
+.body{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#5b4a96 transparent}
+h2{flex:none;display:flex;align-items:baseline;gap:9px;font:700 13px var(--disp);letter-spacing:.22em;
+  color:var(--yel);text-transform:uppercase;margin-bottom:8px;white-space:nowrap}
+h2 .n{color:var(--mag);font-size:11px}
+h2 .jp{color:var(--dim);font-weight:500;letter-spacing:.1em;font-size:11px}
+h2 .r{margin-left:auto;color:var(--dim);font:500 11px var(--mono);letter-spacing:0;text-transform:none;
+  overflow:hidden;text-overflow:ellipsis}
 
-/* ---- indicator strip: hex lamps in a recessed channel ---- */
-.leds{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:14px 0 2px;
-  padding:11px 14px;background:#07070c;border-radius:7px;
-  border:1px solid #000;
-  box-shadow:0 3px 9px rgba(0,0,0,.75) inset,
-             0 1px 0 rgba(255,255,255,.045)}
-.led{width:15px;height:17px;background:#191921;
-  clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);
-  transition:background .3s,box-shadow .3s,filter .3s}
-.led.r{background:var(--red);filter:drop-shadow(0 0 7px var(--red))}
-.led.c{background:var(--cyan);filter:drop-shadow(0 0 7px var(--cyan))}
-.led.a{background:var(--amber);filter:drop-shadow(0 0 7px var(--amber))}
-.ledlab{font:9px/1 var(--mono);letter-spacing:.16em;color:var(--faint);
-  margin-left:10px}
-.keys{display:flex;gap:4px;margin-left:auto}
-.keys i{display:block;width:15px;height:15px;border-radius:2px;
-  background:linear-gradient(#2b2b36,#171720);
-  box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 1px 2px rgba(0,0,0,.7)}
-.keys i.y{background:linear-gradient(#ffd24a,#c99408);
-  box-shadow:0 0 9px rgba(255,198,63,.5)}
-.keys i.w{background:linear-gradient(#fbfdff,#b9c2d2)}
-.dome{width:34px;height:34px;border-radius:50%;flex:none;
-  background:radial-gradient(circle at 36% 28%,#f2f5fa 0%,#9aa2b2 34%,
-    #454b58 62%,#171b22 100%);
-  box-shadow:0 0 0 3px #14161c,0 0 0 4px #2b2f38,0 3px 7px rgba(0,0,0,.8);
-  margin-left:14px}
-
-/* ---- modules ---- */
-.mods{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
-  padding:16px 0 4px}
-.mod{background:linear-gradient(#0e0e14,#0a0a10);border:1px solid #000;
-  border-radius:8px;padding:13px 15px;position:relative;
-  box-shadow:0 4px 12px rgba(0,0,0,.7) inset,
-             0 1px 0 rgba(255,255,255,.055),
-             0 0 0 1px #21212a}
-.mod:before{content:"";position:absolute;inset:4px;border-radius:5px;
-  border:1px solid rgba(255,255,255,.035);pointer-events:none}
-.mod b{display:block;font:600 27px/1.05 var(--disp);letter-spacing:-.02em;
-  color:var(--ink)}
-.mod span{display:block;font:9px/1.4 var(--mono);letter-spacing:.15em;
-  color:var(--dim);margin-top:6px;text-transform:uppercase}
-.mod.hit{cursor:pointer}
-.mod.hit:hover{border-color:var(--edge2)}
-.mod.warn b{color:var(--amber);text-shadow:0 0 22px rgba(255,198,63,.45)}
-.mod.bad b{color:var(--orange);text-shadow:0 0 22px rgba(255,125,36,.45)}
-.mod.cy b{color:var(--cyan);text-shadow:0 0 22px rgba(58,208,255,.4)}
-
-/* ---- viewport (scan) ---- */
-.vp{position:relative;margin:14px 0 4px;border:1px solid #000;
-  border-radius:10px;overflow:hidden;background:#05050a;
-  box-shadow:0 6px 20px rgba(0,0,0,.85) inset,
-             0 0 44px rgba(58,208,255,.07) inset,
-             0 1px 0 rgba(255,255,255,.05),0 0 0 1px #21212a}
-.vp:before{content:"";position:absolute;inset:6px;border-radius:6px;
-  border:1px solid rgba(255,255,255,.045);pointer-events:none;z-index:2}
-.vp canvas{display:block;width:100%;height:186px}
-.vp .ov{position:absolute;inset:0;padding:0 22px;display:flex;
-  flex-direction:column;justify-content:center;pointer-events:none;
-  text-shadow:0 2px 18px #000}
-.vp .ph{font:9px/1 var(--mono);letter-spacing:.22em;color:var(--cyan);
-  text-transform:uppercase}
-.vp .big{font:600 34px/1.1 var(--disp);letter-spacing:-.02em;margin:6px 0 3px;
-  color:var(--white)}
-.vp .meta{font:11px/1.5 var(--mono);color:#9aa2b4}
-.vp .act{position:absolute;right:14px;bottom:13px}
-
-/* ---- in-flight unified panel ---- */
-.inflight{background:linear-gradient(#0e0e14,#0a0a10);border:1px solid #000;
-  border-radius:8px;padding:14px 16px;margin:10px 0;
-  box-shadow:0 4px 12px rgba(0,0,0,.7) inset,
-             0 1px 0 rgba(255,255,255,.055),0 0 0 1px #21212a}
-.inflight .prog{margin-bottom:10px;display:grid;gap:4px}
-.inflight .prog .row{display:grid;grid-template-columns:80px 1fr;gap:12px;
-  align-items:baseline;font:11px/1.5 var(--mono)}
-.inflight .prog .label{color:#666;text-transform:uppercase;letter-spacing:.08em;
-  font-size:9px}
-.inflight .prog .val{color:var(--cyan);font-weight:600}
-.inflight .file-box{background:rgba(0,0,0,.3);border:1px solid #333;
-  border-radius:4px;padding:6px 8px;margin:8px 0;font:10px/1.4 var(--mono);
-  color:var(--cyan);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.inflight .stats-head{font:9px/1 var(--mono);letter-spacing:.16em;color:var(--amber);
-  text-transform:uppercase;margin:8px 0 6px}
-/* ---- telemetry traces ----
-   Four rolling channels over a graticule, sitting above the four static
-   bars they are meant to replace. A bar says what is happening now; a
-   trace says what changed, which is the question you actually have when
-   throughput falls off a cliff and you need to know whether it went I/O
-   bound or CPU bound. Cyan is the healthy palette - red is spent only on
-   real damage, one mark per condemned file at the point it was found. */
-.inflight .trace{position:relative;margin:2px 0 8px;border:1px solid #000;
-  border-radius:6px;overflow:hidden;background:#05050a;
-  box-shadow:0 3px 14px rgba(0,0,0,.8) inset,
-             0 0 30px rgba(58,208,255,.05) inset,0 0 0 1px #1c1c24}
-.inflight .trace:before{content:"";position:absolute;inset:4px;border-radius:3px;
-  border:1px solid rgba(255,255,255,.035);pointer-events:none}
-.inflight .trace canvas{display:block;width:100%;height:120px}
-.inflight .trlegend{display:flex;gap:15px;flex-wrap:wrap;margin:0 0 10px;
-  font:9px/1.4 var(--mono);letter-spacing:.12em;color:var(--faint);
-  text-transform:uppercase}
-.inflight .trlegend b{color:var(--dim);font-weight:400}
-.inflight .trlegend s{width:8px;height:2px;display:inline-block;margin-right:5px;
-  text-decoration:none;vertical-align:2px}
-
-.inflight .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.inflight .stat{display:flex;flex-direction:column;gap:3px}
-.inflight .label{font:9px/1 var(--mono);color:#666;text-transform:uppercase;
-  letter-spacing:.08em}
-.inflight .val{font:600 13px/1 var(--mono);color:var(--cyan)}
-.inflight .bar{height:4px;background:rgba(0,0,0,.5);border:1px solid #333;
-  border-radius:2px;overflow:hidden;--w:0%}
-.inflight .bar:before{content:"";display:block;height:100%;background:
-  linear-gradient(90deg,#4dd0ff,#00d9ff);width:var(--w);transition:width .15s ease-out}
-.inflight #speedbar:before{background:linear-gradient(90deg,#4dd0ff,#00d9ff)}
-.inflight #cpubar:before{background:linear-gradient(90deg,#ffaa00,#ff8800)}
-.inflight #membar:before{background:linear-gradient(90deg,#ff6b6b,#ff4444)}
-.inflight #iobar:before{background:linear-gradient(90deg,#66ff99,#44ff77)}
-
-/* ---- archive snapshot ----
-   Same acrylic plate as .mod, but the cells are read as a set rather than
-   headline numbers, so the type is one step down and the glow is dropped
-   from all but the size figure. The carousel is a stack of absolutely
-   positioned cards cross-fading in place: rotating by re-rendering innerHTML
-   would reflow the rack on every tick, which is the flicker the firmware
-   panel was rebuilt to avoid. */
-.asnap{display:grid;gap:14px;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
-@media (max-width:720px){.asnap{grid-template-columns:minmax(0,1fr)}}
-/* Fixed 2x2 rather than auto-fit: a camera body like "ILCE-7RM3" needs the
-   width, and auto-fit was collapsing it to four ~100px columns and clipping
-   the name to "ILCE-1...". */
-.acells{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));
-  align-content:start}
-.acell{background:#0a0a10;border:1px solid #000;border-radius:6px;padding:10px 12px;
-  box-shadow:0 2px 8px rgba(0,0,0,.6) inset,0 0 0 1px #1c1c24}
-.acell b{display:block;font:600 17px/1.1 var(--disp);letter-spacing:-.01em;
-  color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.acell span{display:block;font:9px/1.4 var(--mono);letter-spacing:.15em;
-  color:var(--faint);margin-top:5px;text-transform:uppercase}
-.acell.size b{color:var(--cyan);text-shadow:0 0 20px rgba(58,208,255,.35)}
-.acell.body b{font-size:14px;letter-spacing:0;font-family:var(--mono)}
-.exif{position:relative;height:104px;background:#08080c;border:1px solid #000;
-  border-radius:6px;overflow:hidden;
-  box-shadow:0 2px 10px rgba(0,0,0,.7) inset,0 0 0 1px #1c1c24}
-.exif:after{content:"";position:absolute;inset:0;pointer-events:none;
-  background:linear-gradient(90deg,rgba(58,208,255,.05),transparent 45%)}
-.exif-card{position:absolute;inset:0;padding:12px 14px;opacity:0;
-  transition:opacity .5s ease-in-out}
-.exif-card.on{opacity:1}
-.exif-card .p{font:11px/1.45 var(--mono);color:var(--cyan);word-break:break-all}
-.exif-card dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:8px 0 0}
-.exif-card dt{font:9px/1.5 var(--mono);letter-spacing:.14em;color:var(--faint);
-  text-transform:uppercase}
-.exif-card dd{margin:0;font:10px/1.5 var(--mono);color:var(--dim)}
-.exif-dots{display:flex;gap:4px;position:absolute;right:12px;bottom:10px}
-.exif-dots i{width:4px;height:4px;border-radius:50%;background:#22222c;
-  transition:background .4s}
-.exif-dots i.on{background:var(--cyan);box-shadow:0 0 6px rgba(58,208,255,.7)}
-.fmts{display:flex;height:5px;border-radius:3px;overflow:hidden;margin:12px 0 7px;
-  background:#08080c;box-shadow:0 0 0 1px #1c1c24}
-.fmts i{height:100%}
-.fmtkey{display:flex;gap:14px;flex-wrap:wrap;font:9px/1.4 var(--mono);
-  letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
-.fmtkey s{width:6px;height:6px;border-radius:2px;display:inline-block;
-  margin-right:5px;text-decoration:none}
-
-/* ---- controls ---- */
-.rack{background:linear-gradient(#0e0e14,#0a0a10);border:1px solid #000;
-  border-radius:8px;padding:15px 17px;margin:12px 0;position:relative;
-  box-shadow:0 4px 12px rgba(0,0,0,.7) inset,
-             0 1px 0 rgba(255,255,255,.055),0 0 0 1px #21212a}
-.rack h3{margin:0 0 3px;font:600 12px/1.3 var(--disp);letter-spacing:.14em;
-  text-transform:uppercase;color:var(--ink)}
-.rack p{margin:0;font:11px/1.55 var(--mono);color:var(--dim);max-width:62ch}
-.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.grow{flex:1 1 auto;min-width:0}
-button{font:600 10px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;
-  padding:10px 15px;border-radius:6px;color:var(--ink);cursor:pointer;
-  background:linear-gradient(#22222b,#15151c);border:1px solid var(--edge2);
-  box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 2px 5px rgba(0,0,0,.5)}
-button:hover{border-color:#454556;color:#fff}
-button:active{transform:translateY(1px);box-shadow:0 0 8px rgba(0,0,0,.7) inset}
-button.go{background:linear-gradient(#0e4d63,#0a3546);border-color:#1d7fa3;
-  color:#cdf3ff;box-shadow:0 0 20px rgba(58,208,255,.3),
-  0 1px 0 rgba(255,255,255,.1) inset}
-button.hot{background:linear-gradient(#5c3208,#3a2005);border-color:#a55c11;
-  color:#ffd9a8}
+/* ---- things in panels ---- */
+.row{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap}
+.grow{min-width:0}.row>.grow{flex:1 1 160px}
+.num{font:700 30px/1.05 var(--disp);color:#fff}
+.num.cy{color:var(--cyan)}.num.warn{color:var(--yel)}.num.bad{color:var(--mag)}
+.lab,.d{color:var(--dim)}
+.note,.rack p,.p0{color:var(--dim);font-size:12px;line-height:1.5}
+button{font:700 12px var(--disp);letter-spacing:.12em;text-transform:uppercase;color:var(--cyan);
+  background:none;border:1px solid var(--faint);padding:7px 13px;cursor:pointer}
+button:hover{border-color:var(--cyan)}
+button.go{background:var(--yel);border-color:var(--yel);color:#0a0812;
+  clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px))}
+button.go:hover{filter:brightness(1.1)}
+button.hot{color:var(--mag);border-color:var(--mag)}
+button.hot:hover{background:rgba(255,42,109,.16)}
 button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--yel);outline-offset:2px}
 
-/* ---- data ---- */
-h2.sec{font:600 11px/1 var(--disp);letter-spacing:.2em;text-transform:uppercase;
-  color:var(--dim);margin:26px 0 8px;display:flex;align-items:center;gap:10px}
-h2.sec:after{content:"";flex:1;height:1px;background:var(--edge)}
-h1{font:600 17px/1.2 var(--disp);letter-spacing:.05em;margin:0 0 3px}
-.note{font:11px/1.6 var(--mono);color:var(--dim);margin:0 0 16px;max-width:76ch}
-.card{background:linear-gradient(#0e0e14,#0a0a10);border:1px solid #000;
-  border-radius:8px;padding:14px 16px;margin:0 0 11px;
-  box-shadow:0 3px 10px rgba(0,0,0,.6) inset,
-             0 1px 0 rgba(255,255,255,.05),0 0 0 1px #21212a}
+/* archive: ring, cells, bars */
+.arc{display:grid;grid-template-columns:minmax(0,190px) minmax(118px,1fr);gap:8px 16px;align-items:center;margin-bottom:12px}
+.arc svg{display:block;width:100%}
+.arc svg text{font:700 15px var(--disp);fill:#fff;text-anchor:middle}
+.arc svg .s{font:500 7px var(--mono);fill:var(--dim);letter-spacing:.12em}
+.kv{display:grid;gap:7px}.kv div{min-width:0}
+.kv b{display:block;font:700 17px/1.15 var(--disp);color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv b.cy{color:var(--cyan)}
+.kv span,.cap{font-size:10.5px;color:var(--dim);letter-spacing:.1em;text-transform:uppercase}
+.cap{margin:12px 0 5px}
+.bars{display:grid;gap:5px}
+.bars div{display:grid;grid-template-columns:minmax(70px,.9fr) minmax(30px,1fr) auto;gap:10px;align-items:center;white-space:nowrap}
+.bars span{overflow:hidden;text-overflow:ellipsis}
+.bars i{height:9px;background:repeating-linear-gradient(90deg,rgba(0,240,255,.12) 0 5px,transparent 5px 7px)}
+.bars i:before{content:"";display:block;height:100%;width:var(--w);
+  background:repeating-linear-gradient(90deg,var(--c,var(--cyan)) 0 5px,transparent 5px 7px)}
+.bars b{color:#fff;font-weight:600;text-align:right}
+
+/* batches */
+.bt{display:flex;gap:10px;align-items:center;border-top:1px dashed var(--faint);padding:7px 0}
+.bt:first-child{border:0;padding-top:0}
+.bt b{color:#fff}.bt .grow{flex:1;overflow-wrap:anywhere}
+
+/* frames */
+.exif{position:relative;flex:1;min-height:132px;overflow:hidden}
+.exif-card{position:absolute;inset:0;opacity:0;transition:opacity .5s;display:flex;gap:14px;align-items:center}
+.exif-card.on{opacity:1}
+.exif-card svg{flex:0 0 36%;max-width:190px;border:3px solid #e9ebff}
+.exif-card .grow{flex:1}
+.exif-card .p{color:var(--cyan);font-size:12px;line-height:1.4;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.exif-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 10px;margin-top:7px;font-size:12px}
+.exif-card dt{color:var(--dim)}.exif-card dd{color:#fff}
+.exif-dots{position:absolute;right:0;bottom:0;display:flex;gap:4px}
+.exif-dots i{width:9px;height:3px;background:var(--faint)}.exif-dots i.on{background:var(--cyan)}
+
+/* scan running */
+.panel.scan.hot{flex:1.4 0 330px}.panel.scan.hot .in>:not(.vp){flex:none}
+.vp{position:relative;flex:1 1 90px;min-height:70px;overflow:hidden;border:1px solid var(--faint);margin-bottom:8px}
+.vp canvas{position:absolute;inset:0;width:100%;height:100%}
+.vp .ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-shadow:0 0 10px #05040a,0 0 4px #05040a;text-align:center}
+.vp .ov b{font:700 38px/1 var(--disp);color:#fff}
+.vp .act{position:absolute;right:8px;bottom:8px}
+.prog{display:grid;grid-template-columns:repeat(5,auto);gap:2px 16px;justify-content:space-between}
+.label{color:var(--dim);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase}
+.val{color:#fff;font-weight:600;white-space:nowrap}
+.file-box{margin:8px 0;padding:4px 8px;border-left:3px solid var(--yel);background:rgba(249,240,2,.05);
+  font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trace{flex:none;border:1px solid var(--faint)}
+.trace canvas{display:block;width:100%;height:96px}
+.trlegend{display:flex;gap:2px 14px;flex-wrap:wrap;margin:6px 0 8px;font-size:11px;color:var(--dim)}
+.trlegend b{color:var(--txt);font-weight:600}
+.trlegend s{width:9px;height:3px;display:inline-block;margin-right:5px;vertical-align:3px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.bar{height:7px;margin-top:3px;--w:0%;background:repeating-linear-gradient(90deg,rgba(0,240,255,.14) 0 5px,transparent 5px 7px)}
+.bar:before{content:"";display:block;height:100%;width:var(--w);transition:width .3s;
+  background:repeating-linear-gradient(90deg,var(--c,var(--cyan)) 0 5px,transparent 5px 7px)}
+
+/* ---- full views: damage, one batch ---- */
+.mods{display:flex;flex-wrap:wrap;gap:6px 30px;margin:4px 0 14px}
+.mod b{font:700 26px/1.1 var(--disp);color:#fff;margin-right:7px}.mod span{color:var(--dim)}
+.mod.warn b{color:var(--yel)}.mod.bad b{color:var(--mag)}.mod.cy b{color:var(--cyan)}
+.top{flex:none;display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.top .note{flex:1 1 300px}
+h3{font:700 14px var(--disp);letter-spacing:.06em;color:#fff}
+h2.sec{color:#fff;margin:20px 0 6px;letter-spacing:.1em}
+.rack,.card{border:1px solid var(--faint);padding:10px 13px;margin:0 0 10px}
+#fwrack{border:0;padding:0;margin:0}
 .scroll{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font:11px/1.5 var(--mono)}
-th{text-align:left;padding:7px 9px;border-bottom:1px solid var(--edge2);
-  font:9px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;
-  color:var(--faint);white-space:nowrap}
-td{padding:7px 9px;border-bottom:1px solid #16161d;vertical-align:top;
-  color:#c3cad8}
-tr:hover td{background:rgba(58,208,255,.04)}
-code{font-family:var(--mono);color:var(--cyan);word-break:break-all}
-.d{color:var(--faint)}
-.pill{display:inline-block;padding:2px 9px;border-radius:3px;
-  font:600 9px/1.6 var(--mono);letter-spacing:.14em;border:1px solid currentColor}
-.FILE{color:#4ade9a}.QUARANTINE{color:var(--orange)}.DUPLICATE{color:var(--faint)}
-.CONFLICT{color:var(--amber)}.UNDATED{color:var(--amber)}.OTHER{color:var(--faint)}
-.SKIP{color:var(--red)}
-.ZERO{color:var(--orange)}.TRUNCATED{color:var(--amber)}
-.HEADER_BAD{color:var(--amber)}.NO_MOOV{color:var(--amber)}.ERROR{color:var(--red)}
-.alert{border-left:2px solid var(--red);padding-left:13px}
-.caution{border-left:2px solid var(--amber);padding-left:13px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--faint);font-weight:500;color:var(--dim);white-space:nowrap}
+td{padding:5px 8px 5px 0;border-bottom:1px dashed var(--faint);vertical-align:top}
+.card tr:hover td{background:rgba(0,240,255,.05)}
+code{font-family:var(--mono);color:var(--cyan);overflow-wrap:anywhere}
+.pill{display:inline-block;padding:2px 9px;font:700 11px/1.5 var(--disp);letter-spacing:.12em;border:1px solid currentColor}
+.FILE{color:var(--cyan)}.QUARANTINE,.SKIP,.ERROR,.ZERO{color:var(--mag)}
+.CONFLICT,.UNDATED,.TRUNCATED,.HEADER_BAD,.NO_MOOV{color:var(--yel)}.DUPLICATE{color:var(--vio)}.OTHER{color:var(--dim)}
+.alert{border-left:3px solid var(--mag)}
+.spin{flex:1;display:grid;place-items:center;text-align:center;min-height:0}
+.spin svg{width:min(200px,60%);max-height:220px}
 
-/* ---- foot: slot + terminals ---- */
-.foot{display:flex;align-items:center;gap:16px;margin-top:18px;padding-top:14px;
-  border-top:1px solid var(--edge)}
-.slot{width:120px;height:15px;border-radius:3px;background:#05050a;
-  box-shadow:0 0 0 1px #000 inset,0 2px 4px rgba(0,0,0,.9) inset;
-  position:relative;flex:none}
-.slot:after{content:"";position:absolute;left:7px;top:4px;width:12px;height:7px;
-  background:#2a2a34;border-radius:1px}
-.term{width:17px;height:17px;border-radius:50%;flex:none;
-  background:radial-gradient(circle at 34% 30%,#8b8f9c,#3a3d47 55%,#12131a);
-  box-shadow:0 0 0 1px #000,0 1px 3px rgba(0,0,0,.8)}
-.footlab{font:9px/1.4 var(--mono);letter-spacing:.14em;color:var(--faint);
-  margin-left:auto;text-align:right}
-@media (prefers-reduced-motion:reduce){.tri{transition:none}}
+@media (max-width:1250px){.foot .keys{display:none}}
+@media (max-width:960px){
+  body{height:auto;min-height:100vh;min-height:100dvh;overflow:auto}
+  .grid{display:flex;flex-direction:column}.col{display:contents}
+  .panel,.panel.grow,.panel.fit{flex:none}.panel .body{overflow:visible}
+  .panel.scan{order:-3}.panel.drop{order:-2}.panel.batches{order:-1}
+  .panel.batches .body{max-height:420px;overflow:auto}
+  .vp{flex:none;height:150px}.exif{flex:none;height:150px}
+  .strip{flex-wrap:wrap;gap:2px 12px;padding-bottom:3px;padding-top:calc(3px + var(--st))}
+  .strip span{white-space:normal}.strip em{display:none}
+  .foot{flex-wrap:wrap}.foot .where{flex:1 1 100%;order:9}
+}
+@media (max-width:560px){
+  .prog{grid-template-columns:1fr 1fr 1fr}.stats{grid-template-columns:1fr 1fr}
+  .foot .btns{flex:1 1 100%;flex-wrap:wrap;order:-1}.foot .btns button{flex:1 1 40%;padding:7px}
+  .row>button{flex:1}
+}
+.still *{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
-
-<div class=chassis>
-  <div class=panel>
-    <i class="screw tl"></i><i class="screw tr"></i>
-    <i class="screw bl"></i><i class="screw br"></i>
-    <div class=head>
-      <div class=tris>
-        <div>
-          <div class="tri down tri-w off" id=t-ready></div>
-          <div class=trilab>READY</div>
-        </div>
-        <div>
-          <div class="tri up tri-a off" id=t-active></div>
-          <div class=trilab>ACTIVE</div>
-        </div>
-        <div>
-          <div class="tri up tri-o off" id=t-review></div>
-          <div class=trilab>REVIEW</div>
-        </div>
-      </div>
-      <div class=mark>
-        <i class=s></i><i></i><i class=s></i>
-      </div>
-      <div class=dome></div>
-      <div>
-        <div class=wordmark>NZ&middot;INGEST</div>
-        <div class=sub id=hostline>NODE ZERO / MAXIMILIAN</div>
-      </div>
-    </div>
-    <div class=leds id=leds></div>
-    <div id=app><div class=note>initialising&hellip;</div></div>
-    <div class=foot>
-      <div class=slot></div>
-      <div class=term></div><div class=term></div>
-      <div class=footlab id=footlab>&nbsp;</div>
-    </div>
-  </div>
-</div>
-
+<body>
+<div class=strip id=strip role=status><b id=state>Loading</b><i id=pbar hidden></i><span id=sub></span><em>NZ&middot;INGEST</em></div>
+<main id=app></main>
+<footer class=foot><span class=ver id=ver></span>
+  <a id=back hidden>&#9666; netrunner</a>
+  <div class=btns><button id=fsb hidden>&#x26F6; full screen</button><button id=savb>&#9673; screen saver</button>
+  <button id=savt title="How long without a key or the mouse until the screen saver starts"></button><button id=mot></button></div>
+  <span class=where id=footlab></span>
+  <span class=keys><span id=fskey hidden><kbd>f</kbd> full screen &middot; </span><kbd>s</kbd> screen saver</span></footer>
 <script>
 const E=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=id=>document.getElementById(id);
+const num=n=>Number(n||0).toLocaleString('en-US');
 let view={kind:'home'};
 // Cached so a periodic re-render never flashes the loading placeholder, and
 // a signature of the state so an idle panel is not rebuilt for no reason.
-let fwCache=null, asCache=null, homeSig='', homeDrawn=false;
+let fwCache=null, asCache=null, shCache=null, homeSig='', homeDrawn=false;
+let DS=null, JS=null, lastOk=0;          // the last /api/state and /api/job
 async function api(u,o){const r=await fetch(u,o);return r.json()}
 
-/* ---- panel head ------------------------------------------------------- */
-function lamp(id,on){
-  const e=document.getElementById(id); if(!e) return;
-  e.classList.toggle('on',!!on); e.classList.toggle('off',!on);
+/* ---- settings, kept in this browser ----------------------------------- */
+const SET=Object.assign({saver:10,motion:true},(()=>{
+  try{return JSON.parse(localStorage.getItem('nz-view'))||{}}catch(e){return {}}})());
+function setView(k,v){
+  SET[k]=v; try{localStorage.setItem('nz-view',JSON.stringify(SET))}catch(e){}
+  paintSet();
 }
+const still=()=>!SET.motion||matchMedia('(prefers-reduced-motion: reduce)').matches;
+function paintSet(){
+  document.documentElement.classList.toggle('still',!SET.motion);
+  $('savt').textContent=SET.saver?`starts after ${SET.saver} min`:'saver off';
+  $('mot').textContent='motion '+(SET.motion?'on':'off');
+}
+
+/* ---- the strip -------------------------------------------------------- */
 function setHead(d,j){
-  const scanning=j.running||(d.progress&&d.progress.phase&&
-                             d.progress.phase!=='review'&&d.progress.total);
-  const review=(d.batches||[]).some(b=>b.state==='review')||d.damaged>0;
-  lamp('t-ready',!scanning);
-  lamp('t-active',scanning);
-  lamp('t-review',review);
-  // 12 lamps: a scan's progress when one is running, otherwise the archive's
-  // standing state - lit cyan for clean, red where something wants a look.
-  const N=10; let lit=0, kind='c';
-  if(j.running&&j.total){ lit=Math.round(N*j.done/j.total); kind='a'; }
-  else if(d.manifest){ lit=N; kind=review?'r':'c'; }
-  let h='';
-  for(let i=0;i<N;i++) h+=`<i class="led ${i<lit?kind:''}"></i>`;
-  h+=`<span class=ledlab>${j.running?E(j.phase).toUpperCase()
-      :(d.manifest?d.manifest.toLocaleString()+' INDEXED':'NO MANIFEST')}</span>`;
-  h+=`<span class=keys><i class="${j.running?'y':''}"></i>
-      <i class="${review?'y':''}"></i><i class="${d.waiting?'w':''}"></i>
-      <i></i></span>`;
-  document.getElementById('leds').innerHTML=h;
-  document.getElementById('footlab').innerHTML=
-    (d.readonly?'READ-ONLY &middot; ':'')+'DROP '+E(d.drop);
+  DS=d; JS=j; lastOk=Date.now();
+  const st=$('strip'), run=j.running, bar=$('pbar');
+  st.className='strip'+(run?' run':'');
+  $('state').textContent=run?(j.phase||'scanning')
+    :(d.batches||[]).some(b=>b.state==='review')?'Batch waiting for you'
+    :d.waiting?'Files in the drop folder':d.manifest?'Ready':'No manifest yet';
+  bar.hidden=!(run&&j.total); bar.style.setProperty('--w',(j.pct||0)+'%');
+  $('sub').textContent=run
+    ?(j.total?`${j.pct}% \u00b7 ${num(j.done)} of ${num(j.total)}${j.eta?' \u00b7 '+hms(j.eta)+' left':''}`:num(j.done)+' files so far')
+    :`${num(d.manifest)} files indexed`+(d.damaged?` \u00b7 ${num(d.damaged)} need a look`:'')
+      +(d.waiting?` \u00b7 ${num(d.waiting)} in the drop folder`:'');
+  $('ver').textContent='nz-ingest '+(j.version||'');
+  $('footlab').textContent=(d.readonly?'read-only \u00b7 ':'')+'drop '+d.drop;
 }
-function mod(n,l,cls,click){
-  return `<div class="mod ${cls||''} ${click?'hit':''}"${click?` onclick="${click}"`:''}>
-    <b>${n}</b><span>${E(l)}</span></div>`;
+function setLost(){
+  if(!lastOk||Date.now()-lastOk<12000) return;
+  $('strip').className='strip lost'; $('state').textContent='Link lost';
+  $('sub').textContent="nz-ingest doesn't answer. A scan on the NAS carries on without this page.";
+  $('pbar').hidden=true;
+}
+const panel=(n,title,jp,body,{cls='',r='',grow=false}={})=>
+  `<section class="panel ${cls}"><div class=in><h2><span class=n>${n}</span>${title}<span class=jp>${jp}</span>${
+    r?`<span class=r>${r}</span>`:''}</h2>${grow?`<div class=body data-k="${n}">${body}</div>`:body}</div></section>`;
+function mod(n,l,cls){
+  return `<div class="mod ${cls||''}"><b>${typeof n==='number'?num(n):n}</b><span>${E(l)}</span></div>`;
 }
 
 /* ---- telemetry traces -------------------------------------------------- */
@@ -1215,10 +1098,10 @@ function mod(n,l,cls,click){
    peak with a floor, because a scan that never exceeds 4 MB/s should still
    show its shape rather than a flat line along the bottom. */
 const TR_CH=[
-  {k:'mem',  col:'#5d8fa8', w:1.2, floor:128, fmt:v=>Math.round(v)+' mb'},
-  {k:'io',   col:'#8fd8f2', w:1.3, floor:10,  fmt:v=>v.toFixed(1)+' mb/s'},
-  {k:'cpu',  col:'#e8f6ff', w:1.3, floor:100, fmt:v=>v.toFixed(1)+'%'},
-  {k:'rate', col:'#3ad0ff', w:2.0, floor:10,  fmt:v=>Math.round(v)+'/s'},
+  {k:'mem',  col:'#8a8eb3', w:1.2, floor:128, fmt:v=>Math.round(v)+' mb'},
+  {k:'io',   col:'#b967ff', w:1.3, floor:10,  fmt:v=>v.toFixed(1)+' mb/s'},
+  {k:'cpu',  col:'#f9f002', w:1.3, floor:100, fmt:v=>v.toFixed(1)+'%'},
+  {k:'rate', col:'#00f0ff', w:2.0, floor:10,  fmt:v=>Math.round(v)+'/s'},
 ];
 const TR={cap:240, buf:[], on:false, dmg:null, found:0};
 function traceSample(j,d){
@@ -1234,7 +1117,7 @@ function traceSample(j,d){
   if(TR.buf.length>TR.cap) TR.buf.shift();
   traceLabels();
 }
-/* home() rebuilds the whole in-flight panel every 7s while a scan runs, which
+/* home() rebuilds the scan panel when the manifest grows, which
    resets these back to their placeholder markup. Repainting them from the
    buffer whenever the canvas is (re)created closes that gap - otherwise the
    readouts blank for up to a second on every redraw. */
@@ -1253,7 +1136,6 @@ function startTrace(cv){
   traceLabels();
   if(cv.__on) return; cv.__on=true;
   const ctx=cv.getContext('2d');
-  const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dpr=Math.min(2,window.devicePixelRatio||1);
   let w,h;
   const size=()=>{w=cv.width=cv.clientWidth*dpr; h=cv.height=cv.clientHeight*dpr};
@@ -1265,11 +1147,11 @@ function startTrace(cv){
     /* The graticule stays put. Sliding it along with the traces looks right
        for a fraction of a second and then snaps back a whole division once a
        second, which reads as a stutter. */
-    ctx.lineWidth=dpr; ctx.strokeStyle='rgba(58,208,255,.055)'; ctx.beginPath();
+    ctx.lineWidth=dpr; ctx.strokeStyle='rgba(0,240,255,.055)'; ctx.beginPath();
     for(let x=w;x>=0;x-=step*8){ ctx.moveTo(x,0); ctx.lineTo(x,h); }
     for(let i=1;i<6;i++){ const y=Math.round(h*i/6); ctx.moveTo(0,y); ctx.lineTo(w,y); }
     ctx.stroke();
-    ctx.strokeStyle='rgba(58,208,255,.10)'; ctx.beginPath();
+    ctx.strokeStyle='rgba(0,240,255,.10)'; ctx.beginPath();
     ctx.moveTo(0,Math.round(h/2)); ctx.lineTo(w,Math.round(h/2)); ctx.stroke();
 
     const b=TR.buf, n=b.length;
@@ -1279,14 +1161,14 @@ function startTrace(cv){
        the next sample arrives n is unchanged and frac resets, so every point
        moves left by exactly one step. This only smooths where existing points
        are drawn - no values are invented between them. */
-    const frac=still?0:Math.max(0,Math.min(1,(Date.now()-b[n-1].t)/1000));
+    const frac=still()?0:Math.max(0,Math.min(1,(Date.now()-b[n-1].t)/1000));
     const xOf=i=>w-(n-1-i+frac)*step;
 
     for(let i=0;i<n;i++){
       if(!b[i].hit) continue;
       const x=xOf(i);
       const g=ctx.createLinearGradient(0,0,0,h);
-      g.addColorStop(0,'rgba(255,59,59,.05)'); g.addColorStop(1,'rgba(255,59,59,.45)');
+      g.addColorStop(0,'rgba(255,42,109,.05)'); g.addColorStop(1,'rgba(255,42,109,.45)');
       ctx.strokeStyle=g; ctx.lineWidth=dpr*1.3;
       ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();
     }
@@ -1326,7 +1208,6 @@ let warpRate=0, warpV=0;
 function startWarp(cv){
   if(!cv||cv.__on) return; cv.__on=true;
   const ctx=cv.getContext('2d');
-  const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dpr=Math.min(2,window.devicePixelRatio||1);
   let w,h,cx,cy;
   const size=()=>{w=cv.width=cv.clientWidth*dpr;h=cv.height=cv.clientHeight*dpr;
@@ -1342,12 +1223,12 @@ function startWarp(cv){
     ctx.save(); ctx.translate(cx,cy); ctx.scale(1,0.24);
     for(let k=0;k<3;k++){
       ctx.beginPath(); ctx.arc(0,0,R*(0.30+k*0.11),0,6.283);
-      ctx.strokeStyle='rgba(58,208,255,'+(0.20-k*0.05)+')';
+      ctx.strokeStyle='rgba(0,240,255,'+(0.20-k*0.05)+')';
       ctx.lineWidth=dpr*(2.4-k*0.6); ctx.stroke();
     }
     ctx.restore();
     for(const s of st){
-      if(!still) s.r+=(0.0015+v*0.055)*s.z;
+      if(!still()) s.r+=(0.0015+v*0.055)*s.z;
       if(s.r>1){s.r=Math.random()*0.07;s.a=Math.random()*6.283}
       const r0=s.r*R, len=R*v*0.11*s.z;
       const c=Math.cos(s.a), n=Math.sin(s.a);
@@ -1358,7 +1239,7 @@ function startWarp(cv){
     }
     const g=ctx.createRadialGradient(cx,cy,0,cx,cy,R*0.24);
     g.addColorStop(0,'rgba(255,255,255,0.92)');
-    g.addColorStop(0.36,'rgba(58,208,255,0.22)');
+    g.addColorStop(0.36,'rgba(0,240,255,0.22)');
     g.addColorStop(1,'rgba(0,0,0,0)');
     ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,R*0.24,0,6.283); ctx.fill();
     requestAnimationFrame(frame);
@@ -1376,38 +1257,37 @@ function ago(iso){
 }
 function hms(s){s=Math.max(0,s|0);const h=s/3600|0,m=(s%3600)/60|0;
   return h?h+'h '+m+'m':(m?m+'m '+(s%60)+'s':s+'s')}
+
 function vpanel(){
   return `<div class=vp><canvas id=warp></canvas>
+    <div class=ov><b id=bigpc></b><span class=label id=phase>&mdash;</span></div>
     <div class=act><button class=hot onclick="act('scan_stop',0)">halt</button></div>
   </div>
-  <div class=inflight>
-    <div class=prog>
-      <div class=row><div class=label>Phase</div><div class=val id=phase>—</div></div>
-      <div class=row><div class=label>Total</div><div class=val id=prog-total>—</div></div>
-      <div class=row><div class=label>Done</div><div class=val id=prog-done>—</div></div>
-      <div class=row><div class=label>Speed</div><div class=val id=prog-speed>—</div></div>
-      <div class=row><div class=label>ETA</div><div class=val id=prog-eta>—</div></div>
-    </div>
-    <div class=file-box id=curfile></div>
-    <div class=stats-head>SYSTEM STATUS</div>
-    <div class=trace><canvas id=trace></canvas></div>
-    <div class=trlegend>
-      <span><s style="background:#3ad0ff"></s>rate <b id=tr-rate>&mdash;</b></span>
-      <span><s style="background:#e8f6ff"></s>cpu <b id=tr-cpu>&mdash;</b></span>
-      <span><s style="background:#8fd8f2"></s>i/o <b id=tr-io>&mdash;</b></span>
-      <span><s style="background:#5d8fa8"></s>mem <b id=tr-mem>&mdash;</b></span>
-      <span><s style="background:#ff3b3b"></s>damage <b id=tr-dmg>0</b></span>
-    </div>
-    <div class=stats>
-      <div class=stat><div class=label>Speed</div><div class=val id=speed>—</div><div class=bar id=speedbar></div></div>
-      <div class=stat><div class=label>CPU</div><div class=val id=cpustat>—</div><div class=bar id=cpubar></div></div>
-      <div class=stat><div class=label>Memory</div><div class=val id=memstat>—</div><div class=bar id=membar></div></div>
-      <div class=stat><div class=label>I/O</div><div class=val id=iostat>—</div><div class=bar id=iobar></div></div>
-    </div>
+  <div class=prog>
+    <div><div class=label>Total</div><div class=val id=prog-total>&mdash;</div></div>
+    <div><div class=label>Done</div><div class=val id=prog-done>&mdash;</div></div>
+    <div><div class=label>Speed</div><div class=val id=prog-speed>&mdash;</div></div>
+    <div><div class=label>Left</div><div class=val id=prog-eta>&mdash;</div></div>
+    <div><div class=label>Damaged</div><div class=val id=tr-dmg>0</div></div>
+  </div>
+  <div class=file-box id=curfile></div>
+  <div class=trace><canvas id=trace></canvas></div>
+  <div class=trlegend>
+    <span><s style="background:#00f0ff"></s>rate <b id=tr-rate>&mdash;</b></span>
+    <span><s style="background:#f9f002"></s>cpu <b id=tr-cpu>&mdash;</b></span>
+    <span><s style="background:#b967ff"></s>i/o <b id=tr-io>&mdash;</b></span>
+    <span><s style="background:#8a8eb3"></s>mem <b id=tr-mem>&mdash;</b></span>
+    <span><s style="background:#ff2a6d"></s>damage found</span>
+  </div>
+  <div class=stats>
+    <div><div class=label>Speed</div><div class=bar id=speedbar></div></div>
+    <div><div class=label>CPU</div><div class=bar id=cpubar style="--c:var(--yel)"></div></div>
+    <div><div class=label>I/O</div><div class=bar id=iobar style="--c:var(--vio)"></div></div>
+    <div><div class=label>Memory</div><div class=bar id=membar style="--c:var(--dim)"></div></div>
   </div>`;
 }
 async function jobTick(){
-  let j,d; try{ j=await api('/api/job'); d=await api('/api/state'); }catch(e){return}
+  let j,d; try{ j=await api('/api/job'); d=await api('/api/state'); }catch(e){ return setLost(); }
   warpRate=j.running?(j.rate||0):0;
   const walking=/walk|manifest/i.test(j.phase||'');
   warpV=!j.running?0:(walking?0:Math.max(0.14,Math.min(1,warpRate/600)));
@@ -1416,135 +1296,103 @@ async function jobTick(){
   if(j.running&&!TR.on){ TR.on=true; TR.buf.length=0; TR.dmg=null; TR.found=0; }
   else if(!j.running){ TR.on=false; }
   setHead(d,j);
-  // Check if in-flight panel exists (scan running)
-  const inflight=document.getElementById('phase');
-  if(j.running&&view.kind==='home'&&!inflight) return home();
+  if(j.running) traceSample(j,d);        // also while another view or the screen saver is up
+  if(view.kind!=='home') return;
+  const inflight=$('phase');
+  if(j.running&&!inflight) return home();
   // A scan just finished: the manifest moved, so the snapshot's numbers are
   // stale by definition. Drop the cache and let home() refetch once.
-  if(!j.running&&inflight){ asCache=null; return home(); }
-  if(j.running&&inflight){
-    // Update progress section rows
-    const ph=document.getElementById('phase');
-    if(ph) ph.textContent=E(j.phase||'').toUpperCase();
-    const progTotal=document.getElementById('prog-total');
-    if(progTotal) progTotal.textContent=j.total?j.total.toLocaleString():'—';
-    const progDone=document.getElementById('prog-done');
-    if(progDone){
-      let dtext=j.done.toLocaleString();
-      if(j.pct) dtext+=' ('+j.pct+'%)';
-      progDone.textContent=dtext;
-    }
-    const progSpeed=document.getElementById('prog-speed');
-    if(progSpeed) progSpeed.textContent=Math.round(j.rate||0)+' files/sec';
-    const progEta=document.getElementById('prog-eta');
-    if(progEta){
-      if(j.eta) progEta.textContent=hms(j.eta)+' remaining';
-      else progEta.textContent='—';
-    }
-    // Update current file and system stats
-    const f=document.getElementById('curfile');
-    if(f) f.textContent=j.file||'(scanning)';
-    const speed=document.getElementById('speed');
-    const speedVal=Math.round(j.rate||0);
-    if(speed) speed.textContent=speedVal+' files/sec';
-    const cpustat=document.getElementById('cpustat');
-    const cpuVal=j.cpu||0;
-    if(cpustat) cpustat.textContent=cpuVal.toFixed(1)+'%';
-    const memstat=document.getElementById('memstat');
-    const memVal=j.mem_mb||0;
-    if(memstat) memstat.textContent=memVal+' MB';
-    const iostat=document.getElementById('iostat');
-    const ioVal=j.io_mb||0;
-    if(iostat) iostat.textContent=ioVal.toFixed(1)+' MB/s';
-    // Set bar widths (speed: 0-120 files/sec, cpu: 0-100%, mem: scale to reasonable max, io: 0-300 MB/s)
-    setBarWidth('speedbar', Math.min(100, speedVal/120*100));
-    setBarWidth('cpubar', cpuVal);
-    setBarWidth('membar', Math.min(100, memVal/512*100));
-    setBarWidth('iobar', Math.min(100, ioVal/300*100));
-    traceSample(j,d);
-    startTrace(document.getElementById('trace'));
-    startWarp(document.getElementById('warp'));
+  if(!j.running&&inflight){ asCache=null; shCache=null; return home(); }
+  if(j.running){
+    const put=(id,t)=>{const e=$(id); if(e) e.textContent=t;}, dash='\u2014';
+    put('phase',j.phase||''); put('bigpc',j.total?j.pct+'%':num(j.done));
+    put('prog-total',j.total?num(j.total):dash); put('prog-done',num(j.done));
+    put('prog-speed',Math.round(j.rate||0)+' files/s'); put('prog-eta',j.eta?hms(j.eta):dash);
+    put('curfile',j.file||'(scanning)');
+    // Bar scales: 120 files/s, 100% cpu, 512 MB, 300 MB/s.
+    setBarWidth('speedbar',(j.rate||0)/120*100); setBarWidth('cpubar',j.cpu||0);
+    setBarWidth('membar',(j.mem_mb||0)/512*100); setBarWidth('iobar',(j.io_mb||0)/300*100);
+    startTrace($('trace')); startWarp($('warp'));
   }
 }
-function setBarWidth(id, pct){
-  const bar=document.getElementById(id);
-  if(bar) bar.style.setProperty('--w',Math.max(0,Math.min(100,pct))+'%');
+function setBarWidth(id,pct){
+  const bar=$(id); if(bar) bar.style.setProperty('--w',Math.max(0,Math.min(100,pct))+'%');
+}
+
+/* ---- a small picture for a frame --------------------------------------
+   The page has no thumbnails, so a frame is drawn from what is known about
+   it: the sky and the sun are those of the hour it was taken, the hills
+   come from its name, so the same photo always looks the same. */
+const hashOf=s=>{let n=7;for(const c of String(s)) n=(n*31+c.charCodeAt(0))%99991;return n;};
+const wob=n=>{const s=Math.sin(n*127.1)*43758.5453;return s-Math.floor(s);};
+function skyOf(dt){
+  const h=dt?+String(dt).slice(11,13)+(+String(dt).slice(14,16)||0)/60:12;
+  const K=[[0,'#070a24','#1b1147'],[5,'#1a1550','#5b2a78'],[6.5,'#3a4a9c','#ff9a5c'],[9,'#3d8fe0','#bfe6ff'],
+    [15,'#2f7fd8','#cdeaff'],[18,'#5a4aa8','#ffb45c'],[20,'#241a5c','#ff4f6d'],[22,'#0b0c30','#2a1458'],[24,'#070a24','#1b1147']];
+  let i=0; while(i<K.length-2&&h>=K[i+1][0]) i++;
+  const f=(h-K[i][0])/(K[i+1][0]-K[i][0]);
+  const mix=(a,b)=>'#'+[1,3,5].map(k=>Math.round(parseInt(a.substr(k,2),16)*(1-f)+parseInt(b.substr(k,2),16)*f).toString(16).padStart(2,'0')).join('');
+  return {h,day:h>=6&&h<20,top:mix(K[i][1],K[i+1][1]),low:mix(K[i][2],K[i+1][2]),
+    sx:((h>=6&&h<20?(h-6)/14:((h+4)%24)/10))*.8+.1, sy:h>=6&&h<20?.62-.48*Math.sin((h-6)/14*Math.PI):.24};
+}
+const hill=(seed,k,x)=>.6+k*.13-.1*Math.sin(x*(3+k*2)+wob(seed+k)*6.3)-.05*Math.sin(x*(9+k*3)+wob(seed+k+5)*6.3);
+function frameSvg(x){
+  const s=skyOf(x.dt), n=hashOf(x.path), id='g'+n, W=120, H=80;
+  const ridge=k=>`<path d="M0,${H} ${Array.from({length:21},(_,i)=>`L${i*W/20},${(hill(n,k,i/20)*H).toFixed(1)}`).join('')} L${W},${H}Z" fill="${['#1d2f55','#142040','#0a1026'][k]}"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" aria-hidden=true><defs><linearGradient id=${id} x1=0 y1=0 x2=0 y2=1>
+    <stop offset=0 stop-color="${s.top}"/><stop offset=.75 stop-color="${s.low}"/></linearGradient></defs>
+    <rect width=${W} height=${H} fill="url(#${id})"/>
+    <circle cx=${(s.sx*W).toFixed(1)} cy=${(s.sy*H).toFixed(1)} r=${s.day?8:5} fill="${s.day?'#fff3c4':'#dfe6ff'}"/>${[0,1,2].map(ridge).join('')}</svg>`;
 }
 
 /* ---- views ------------------------------------------------------------ */
 async function home(){
-  const d=await api('/api/state'), j=await api('/api/job');
   view={kind:'home'};
+  const d=await api('/api/state'), j=await api('/api/job');
   // Re-rendering an idle panel every few seconds made the firmware rack
   // flash. Only redraw when something a person would notice has changed.
   const sig=JSON.stringify([d.manifest,d.hashed,d.damaged,d.unreadable,
     d.waiting,d.readonly,j.running,j.note,
     (d.batches||[]).map(b=>[b.id,b.state,b.note])]);
-  if(homeDrawn&&sig===homeSig&&(!j.running||document.getElementById('phase'))) return;
-  homeSig=sig; homeDrawn=true;
-  let h='';
-  h+=`<div class=mods>
-    ${mod(d.manifest.toLocaleString(),'files indexed','cy')}
-    ${mod(d.hashed.toLocaleString(),'with hashes')}
-    ${mod(d.damaged.toLocaleString(),'need review','bad','dmg()')}
-    ${d.unreadable?mod(d.unreadable.toLocaleString(),'unreadable','warn','dmg()'):''}
-    ${mod(d.waiting,'in drop folder',d.waiting?'warn':'')}
-  </div>`;
-  if(j.running){ h+=vpanel(); }
-  else{
-    h+=`<div class=rack><div class=row>
-      <div class=grow><h3>Archive scan</h3>
-      <p>Builds the manifest that incoming cards are checked against.
-      Resume skips files that have not changed.</p></div>
-      <button class=go onclick="act('scan_start',0)">scan</button>
-      <button onclick="act('scan_start',0,'',1)">+ hashes</button>
-      <button onclick="act('scan_fresh',0)">full rescan</button>
-    </div></div>`;
-    if(d.waiting) h+=`<div class=rack><div class=row>
-      <div class=grow><h3>Drop folder</h3>
-      <p>${d.waiting} file(s) waiting. A batch forms on its own once copying
-      stops, or force it now.</p></div>
-      <button class=go onclick="act('drop_now',0)">scan drop</button>
-    </div></div>`;
-  }
-  // Same rule as the firmware rack below: resolve the fetch *before* building
-  // the section so the panel enters the DOM once, at its final height.
+  if(homeDrawn&&sig===homeSig&&(!j.running||$('phase'))) return;
+  // Resolve the fetches *before* building the page, so every panel enters
+  // the DOM once, at its final height.
   if(!asCache){ try{ asCache=await api('/api/archive-stats'); }catch(e){ asCache=null; } }
-  if(asCache) h+=`<h2 class=sec>Archive snapshot</h2>
-    <div class=rack>${asHtml(asCache)}</div>`;
-  if(j.note) h+=`<div class="card d">LAST SCAN &nbsp;${E(j.note)}</div>`;
-  h+=`<h2 class=sec>Batches</h2>`;
-  if(!(d.batches||[]).length)
-    h+=`<div class="card d">No batches. Copy a card into the drop folder.</div>`;
-  for(const b of d.batches){
-    const hot=b.state==='review';
-    h+=`<div class=card><div class=row>
-      <div class=grow><b>#${b.id}</b> &nbsp;${E(b.name)}
-      <div class=d>${E(b.state)}${b.note?' &middot; '+E(b.note):''}</div></div>
-      <button class="${hot?'go':''}" onclick="show(${b.id})">${hot?'review':'open'}</button>
-    </div></div>`;
-  }
-  // Firmware used to be stitched in after the fact: write a "loading…"
-  // placeholder, then swap it for the real table once the fetch lands. Two
-  // DOM writes of different heights is exactly what "flickers and shrinks"
-  // means, and it happened on every redraw, not just the first. Fetch (or
-  // reuse the cache) *before* building this section so the whole panel goes
-  // into the DOM once, at its final height. Auto-check for updates on first load.
   if(!fwCache){ try{ fwCache=await api('/api/firmware?check=1'); }catch(e){ fwCache=null; } }
-  h+=`<h2 class=sec>Firmware</h2><div class=rack id=fwrack>${fwCache?fwHtml(fwCache):
-    `<div class=row><div class=grow><h3>Version ${E(j.version||'')}</h3>
-    <p>loading&hellip;</p></div></div>`}</div>`;
-  document.getElementById('app').innerHTML=h;
-  setHead(d,j);
-  startExif();
-  if(j.running){
-    const walking=/walk|manifest/i.test(j.phase||'');
-    warpV=walking?0:Math.max(0.14,Math.min(1,(j.rate||0)/600));
-    const box=document.getElementById('jobtxt');
-    if(box) box.innerHTML=jobText(j);
-  }
-  startTrace(document.getElementById('trace'));
-  startWarp(document.getElementById('warp'));
+  if(view.kind!=='home') return;         // another view was opened meanwhile
+  homeSig=asCache&&fwCache?sig:''; homeDrawn=true;   // something didn't load: try again next time
+  const bs=d.batches||[], hot=bs.some(b=>b.state==='review');
+
+  const scan=j.running?panel('02','Scan','走査',vpanel(),{cls:'scan grow hot',r:'running'})
+    :panel('02','Scan','走査',`<p class=p0>Builds the manifest that incoming cards are checked
+      against. Scan skips files that have not changed.</p>
+      <div class=row style="margin-top:10px"><button class=go onclick="act('scan_start',0)">scan</button>
+      <button onclick="act('scan_start',0,'',1)">+ hashes</button>
+      <button onclick="act('scan_fresh',0)">full rescan</button></div>
+      ${j.note?`<p class=p0 style="margin-top:9px">Last scan: ${E(j.note)}</p>`:''}`,{cls:'scan'});
+  const drop=panel('03','Drop folder','投入',`<div class=row><div class="num ${d.waiting?'warn':''}">${d.waiting?num(d.waiting):'Empty'}</div>
+      <p class="p0 grow">${d.waiting?'waiting. A batch forms on its own once copying stops, or force it now.'
+        :'Copy a card into '+E(d.drop)+' and a batch forms on its own.'}</p>
+      ${d.waiting?`<button class=go onclick="act('drop_now',0)">scan drop</button>`:''}</div>`,{cls:'drop'+(d.waiting?' hot':''),r:d.readonly?'read-only, nothing moves':''});
+  const batches=panel('04','Batches','一括',bs.map(b=>`<div class=bt><b>#${b.id}</b><div class=grow>${E(b.name)}
+      <div class=d>${E(b.state)}${b.note?' &middot; '+E(b.note):''}</div></div>
+      <button class="${b.state==='review'?'go':''}" onclick="show(${b.id})">${b.state==='review'?'review':'open'}</button></div>`).join('')
+      ||`<div class=d>No batches yet.</div>`,{cls:'batches grow'+(hot?' hot':''),grow:true,r:bs.length?bs.length+(bs.length===25?' latest':''):''});
+  const need=panel('05','Need a look','要確認',`<div class=row><div class="num ${d.damaged?'bad':'cy'}">${d.damaged?num(d.damaged):'None'}</div>
+      <p class="p0 grow">${d.damaged?'files did not pass a structural check. Some of them will be fine.':'Every file passed its structural check.'}
+      ${d.unreadable?`<br><b style="color:var(--yel)">${num(d.unreadable)} could not be read.</b>`:''}</p>
+      ${d.damaged||d.unreadable?`<button onclick="dmg()">open list</button>`:''}</div>`,{cls:d.damaged?'bad':''});
+  const h=`<div class=grid>
+    <div class=col>${panel('01','Archive','保管庫',asCache?asHtml(asCache,d):'<div class=d>No numbers yet.</div>',{cls:'grow',grow:true,r:E(d.archive)})}</div>
+    <div class=col>${scan}${drop}${batches}</div>
+    <div class=col>${need}${panel('06','Sample frames','標本',exHtml(asCache),{r:'drawn, not the real photo'})}
+      ${panel('07','Firmware','更新',`<div id=fwrack>${fwCache?fwHtml(fwCache):'<div class=d>Version '+E(j.version||'')+'</div>'}</div>`,{cls:'grow',grow:true})}</div>
+  </div>`;
+  const at={}; document.querySelectorAll('.body[data-k]').forEach(e=>at[e.dataset.k]=e.scrollTop);
+  $('app').innerHTML=h;
+  document.querySelectorAll('.body[data-k]').forEach(e=>{e.scrollTop=at[e.dataset.k]||0});
+  setHead(d,j); startExif(); startTrace($('trace')); startWarp($('warp'));
+  if(j.running) jobTick();
 }
 
 /* ---- imperial spinner --------------------------------------------------
@@ -1573,11 +1421,11 @@ function impArc(r,a0,a1){
 function imperialSvg(){
   const arc=(r,a0,a1,w,col,op)=>`<path d="${impArc(r,a0,a1)}" stroke="${col}" stroke-width="${w}" fill="none" stroke-linecap="round"${op?` opacity="${op}"`:''} filter="url(#glow)"/>`;
   const dot=a=>{ const [x,y]=impPt(IMP.rd,a);
-    return `<circle cx="${x}" cy="${y}" r="4" fill="#ff6666" filter="url(#glow)"/>`; };
+    return `<circle cx="${x}" cy="${y}" r="4" fill="#f9f002" filter="url(#glow)"/>`; };
   const tick=a=>{ const [x0,y0]=impPt(45,a), [x1,y1]=impPt(68,a);
-    return `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#ff3333" stroke-width="5" stroke-linecap="round" filter="url(#glow)"/>`; };
-  return `<div class=row style="justify-content:center;padding:60px 0">
-    <svg class=imperial viewBox="0 0 220 220" style="width:200px;height:200px">
+    return `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#ff2a6d" stroke-width="5" stroke-linecap="round" filter="url(#glow)"/>`; };
+  return `<div class=spin>
+    <svg class=imperial viewBox="0 0 220 220" >
       <defs>
         <!-- filterUnits is not decoration. The default is objectBoundingBox,
              and a horizontal or vertical line has a zero-area bbox, which
@@ -1602,17 +1450,18 @@ function imperialSvg(){
             .ring1,.ring2,.ring3,.pulse{animation:none}}
         </style>
       </defs>
-      <circle cx="110" cy="110" r="50" fill="none" stroke="#ff5555" stroke-width="2" opacity="0.5" filter="url(#glow)"/>
-      <circle cx="110" cy="110" r="40" fill="none" stroke="#ff3333" stroke-width="1.5" opacity="0.6" filter="url(#glow)"/>
+      <circle cx="110" cy="110" r="50" fill="none" stroke="#b967ff" stroke-width="2" opacity="0.5" filter="url(#glow)"/>
+      <circle cx="110" cy="110" r="40" fill="none" stroke="#ff2a6d" stroke-width="1.5" opacity="0.6" filter="url(#glow)"/>
       ${[0,45,90,135,180,225,270,315].map(tick).join('')}
-      <g class="ring1">${arc(IMP.r1,-90,-35,8,'#ff3333')}${arc(IMP.r1,90,145,8,'#ff3333')}</g>
+      <g class="ring1">${arc(IMP.r1,-90,-35,8,'#ff2a6d')}${arc(IMP.r1,90,145,8,'#ff2a6d')}</g>
       <g class="ring3">${dot(0)}${dot(90)}${dot(180)}${dot(270)}</g>
-      <g class="ring2">${arc(IMP.r2,0,54,6,'#ff4444','0.8')}${arc(IMP.r2,180,234,6,'#ff4444','0.8')}</g>
-      <circle cx="110" cy="110" r="18" class="pulse" fill="#ff3333" opacity="0.5" filter="url(#glow)"/>
+      <g class="ring2">${arc(IMP.r2,0,54,6,'#00f0ff','0.8')}${arc(IMP.r2,180,234,6,'#00f0ff','0.8')}</g>
+      <circle cx="110" cy="110" r="18" class="pulse" fill="#ff2a6d" opacity="0.5" filter="url(#glow)"/>
       <circle cx="110" cy="110" r="10" fill="#000"/>
     </svg>
   </div>`;
 }
+
 
 async function fw(check){
   const el=document.getElementById('fwrack'); if(!el) return;
@@ -1628,10 +1477,10 @@ async function fw(check){
   if(check&&elapsed<5000) await new Promise(r=>setTimeout(r,5000-elapsed));
   fwCache=f; fwRender(f);
 }
-// Pure string builder - no DOM access - so home() can lay the firmware
-// section into its own single innerHTML write instead of writing a
-// placeholder now and the real table a moment later.
-/* ---- archive snapshot ------------------------------------------------- */
+// Pure string builder, no DOM access, so home() can lay the firmware panel
+// into its own single innerHTML write.
+
+/* ---- archive ---------------------------------------------------------- */
 /* Binary units: these are file sizes on a ZFS pool, and the pool reports
    TiB. Showing decimal TB here and TiB in TrueNAS for the same bytes is how
    you end up not trusting either number. */
@@ -1641,58 +1490,51 @@ function fmtBytes(b){
   let i=0; while(b>=1024&&i<u.length-1){ b/=1024; i++; }
   return (i===0?b:b.toFixed(b<10?2:1))+' '+u[i];
 }
-const FMT_COLOR={tiff:'#3ad0ff',jpeg:'#ffc63f',bmff:'#ff7d24',png:'#7bd88f',
-  other:'#4b5060'};
+const FMT_COLOR={tiff:'#00f0ff',jpeg:'#f9f002',bmff:'#b967ff',png:'#ff9f1c',other:'#5d5a85'};
+const FMT_NAME={tiff:'raw + tiff',bmff:'heic + video'};
+const colOf=k=>FMT_COLOR[k]||FMT_COLOR.other, nameOf=k=>FMT_NAME[k]||k||'unknown';
 function fmtDT(s){
   // EXIF DateTimeOriginal is "YYYY:MM:DD hh:mm:ss" - only the date half is
   // colon-separated in a way Date() misreads, so rewrite rather than parse.
   const m=/^(\d{4}):(\d{2}):(\d{2})[ T](.+)$/.exec(String(s||''));
-  return m?`${m[1]}-${m[2]}-${m[3]} ${m[4]}`:(s||'—');
+  return m?`${m[1]}-${m[2]}-${m[3]} ${m[4]}`:(s||'\u2014');
 }
-function asHtml(a){
+const bars=(rows,max)=>`<div class=bars>${rows.map(([n,v,c])=>`<div><span title="${E(n)}">${E(n)}</span><i style="--w:${
+  Math.max(1,100*v/max).toFixed(1)}%${c?';--c:'+c:''}"></i><b>${num(v)}</b></div>`).join('')}</div>`;
+function asHtml(a,d){
   const named=(a.models||[]).filter(m=>m.model);
-  const top=named.length?named[0]:null;
-  const cells=[
-    [a.file_count.toLocaleString(),'files',''],
-    [fmtBytes(a.total_size),'total size','size'],
-    [(a.file_count?fmtBytes(a.total_size/a.file_count):'—'),'average',''],
-    [top?E(top.model):'—','top body','body'],
-  ].map(([n,l,c])=>`<div class="acell ${c}"><b>${n}</b><span>${E(l)}</span></div>`)
-   .join('');
-
-  const fmts=Object.entries(a.formats||{}).filter(([k,v])=>v>0);
-  const ftot=fmts.reduce((s,[,v])=>s+v,0)||1;
-  const bar=fmts.map(([k,v])=>`<i style="width:${(v/ftot*100).toFixed(2)}%;
-    background:${FMT_COLOR[k]||FMT_COLOR.other}"></i>`).join('');
-  const key=fmts.map(([k,v])=>`<span><s style="background:${
-    FMT_COLOR[k]||FMT_COLOR.other}"></s>${E(k||'unknown')} ${
-    (v/ftot*100).toFixed(0)}%</span>`).join('');
-
-  const s=a.samples||[];
-  const cards=s.map((x,i)=>`<div class="exif-card${i?'':' on'}">
-    <div class=p>${E(x.path)}</div>
-    <dl><dt>body</dt><dd>${E(x.model||'—')}</dd>
-    <dt>shot</dt><dd>${E(fmtDT(x.dt))}</dd>
-    <dt>size</dt><dd>${fmtBytes(x.size)}${x.fmt?' &middot; '+E(x.fmt):''}</dd></dl>
-  </div>`).join('');
-  const dots=s.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('');
-
-  return `<div class=asnap>
-    <div><div class=acells>${cells}</div>
-      <div class=fmts>${bar}</div><div class=fmtkey>${key}</div></div>
-    <div class=exif id=exif>${s.length?cards+`<div class=exif-dots>${dots}</div>`
-      :`<div class="exif-card on"><div class=p>No dated frames with a camera
-        body yet — run a scan to populate the manifest.</div></div>`}</div>
-  </div>`;
+  const fmts=Object.entries(a.formats||{}).filter(([k,v])=>v>0).sort((x,y)=>y[1]-x[1]);
+  const tot=fmts.reduce((s,[,v])=>s+v,0)||1, C=2*Math.PI*42;
+  let at=0; const ring=fmts.map(([k,v])=>{ const z=v/tot*C, s=`<circle cx=50 cy=50 r=42 fill=none stroke="${colOf(k)}" stroke-width=7
+    stroke-dasharray="${Math.max(.6,z-1.2).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-at).toFixed(2)}" transform="rotate(-90 50 50)"/>`; at+=z; return s; }).join('');
+  return `<div class=arc><svg viewBox="0 0 100 100" role=img aria-label="${num(a.file_count)} files by type">
+      <circle cx=50 cy=50 r=48.5 fill=none stroke="var(--faint)" stroke-width=.6 stroke-dasharray="1 2.05"/>${ring}
+      <text x=50 y=52>${num(a.file_count)}</text><text class=s x=50 y=62>FILES</text></svg>
+    <div class=kv><div><b class=cy>${fmtBytes(a.total_size)}</b><span>total size</span></div>
+      <div><b>${a.file_count?fmtBytes(a.total_size/a.file_count):'\u2014'}</b><span>average file</span></div>
+      <div><b>${num(d.hashed)}</b><span>with hashes</span></div>
+      <div><b>${named.length?E(named[0].model):'\u2014'}</b><span>top camera</span></div></div></div>
+    ${fmts.length?`<div class=cap>File types</div>${bars(fmts.map(([k,v])=>[nameOf(k),v,colOf(k)]),fmts[0][1])}`:''}
+    ${named.length?`<div class=cap>Cameras</div>${bars(named.map(m=>[m.model,m.count]),named[0].count)}`:''}`;
 }
+function exHtml(a){
+  const s=(a&&a.samples)||[];
+  return `<div class=exif id=exif>${s.map((x,i)=>`<div class="exif-card${i?'':' on'}">${frameSvg(x)}<div class=grow>
+    <div class=p>${E(x.path)}</div>
+    <dl><dt>camera</dt><dd>${E(x.model||'\u2014')}</dd><dt>taken</dt><dd>${E(fmtDT(x.dt))}</dd>
+    <dt>size</dt><dd>${fmtBytes(x.size)}${x.fmt?' &middot; '+E(x.fmt):''}</dd></dl></div></div>`).join('')
+    ||`<div class=d>No dated frames with a camera yet. Run a scan to fill the manifest.</div>`}
+    ${s.length>1?`<div class=exif-dots>${s.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}</div>`;
+}
+
 /* One interval for the life of the page. It re-reads the DOM each tick, so a
    home() redraw that replaces the cards cannot leave a second timer behind
    driving elements that no longer exist. */
 let exifTimer=null;
 function startExif(){
-  if(exifTimer||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if(exifTimer) return;
   exifTimer=setInterval(()=>{
-    const box=document.getElementById('exif'); if(!box) return;
+    const box=$('exif'); if(!box||still()) return;
     const cards=box.querySelectorAll('.exif-card');
     const dots=box.querySelectorAll('.exif-dots i');
     if(cards.length<2) return;
@@ -1705,10 +1547,11 @@ function startExif(){
   },4000);
 }
 
+
 function fwHtml(f){
   let h=`<div class=row><div class=grow>
     <h3>Version ${E(f.version)}</h3>
-    <p>${f.base?'Source '+E(f.base):
+    <p class=p0>${f.base?'Source '+E(f.base):
       'No update source configured. Set <code>NZ_UPDATE_BASE</code> to a raw '+
       'file base URL — a GitHub repo <code>/app</code> folder, say.'}
     ${f.writable?'':' <b>Code directory is read-only</b> — remove the '+
@@ -1717,10 +1560,10 @@ function fwHtml(f){
     ${f.remote&&Object.values(f.remote).some(v=>v.changed)&&f.writable
       ?`<button class=go onclick="act('fw_install',0)">install &amp; restart</button>`:''}
   </div>`;
-  if(f.error) h+=`<div class="card alert" style="margin-top:12px">
+  if(f.error) h+=`<div class="card alert" style="margin-top:9px">
     ${E(f.error)}</div>`;
   const inst=(f.installed&&f.installed.commits)||{};
-  h+=`<div class="scroll" style="margin-top:12px"><table>
+  h+=`<div class="scroll" style="margin-top:9px"><table>
     <tr><th>file</th><th>bytes</th><th>rev</th><th>last change</th>
     ${f.remote?'<th>state</th>':''}</tr>
     ${(f.remote?Object.entries(f.remote):Object.entries(f.local)).map(([k,v])=>{
@@ -1749,14 +1592,13 @@ function fwRender(f){
   const el=document.getElementById('fwrack'); if(!el) return;
   el.innerHTML=fwHtml(f);
 }
+
 async function dmg(){
   const d=await api('/api/damaged'); view={kind:'damaged'}; homeDrawn=false;
-  let h=`<h1>Files that need a look</h1>
-  <p class=note>Archive files that did not pass a structural check. A check is
+  let h=`<div class=top><button onclick=home()>&larr; back</button>
+  <a href="/api/damaged.tsv"><button tabindex=-1>export tsv</button></a><p class=note>Archive files that did not pass a structural check. A check is
   a judgement, not a fact &mdash; some of these will be fine, and the verdict
-  tells you what to weigh.</p>
-  <p><button onclick=home()>&larr; panel</button>
-  <a href="/api/damaged.tsv"><button>export tsv</button></a></p>`;
+  tells you what to weigh.</p></div><div class=body>`;
   if(!d.groups.length) h+=`<div class="card d">Nothing flagged.</div>`;
   if(d.unreadable) h+=`<div class="card alert"><b>${d.unreadable.toLocaleString()}
   file(s) could not be read.</b> That is not damage &mdash; their condition is
@@ -1784,13 +1626,13 @@ async function dmg(){
     if(g.items.length<g.count) h+=`<p class="note d">showing ${g.items.length}
       of ${g.count.toLocaleString()} &mdash; export the TSV for all of them</p>`;
   }
-  document.getElementById('app').innerHTML=h;
+  full('05','Files that need a look','要確認',h+'</div>');
 }
 
 async function show(id){
   const d=await api('/api/batch/'+id); view={kind:'batch',id}; homeDrawn=false;
-  let h=`<h1>Batch #${d.id}</h1><p class=note>${E(d.name)} &middot; ${E(d.state)}</p>
-  <p><button onclick=home()>&larr; panel</button></p>`;
+  let h=`<div class=top><button onclick=home()>&larr; back</button>
+  <p class=note>${E(d.name)} &middot; ${E(d.state)}</p></div><div class=body>`;
   if(d.blocked) h+=`<div class="card alert"><b>${d.counts.SKIP||0} file(s) could
   not be read.</b> Usually permissions. Fix that before trusting this batch.</div>`;
   h+=`<div class=mods>`;
@@ -1822,24 +1664,372 @@ async function show(id){
       <td>${it.approved?'yes':'<span class=d>no</span>'}</td></tr>`;
     h+=`</table></div>`;
   }
-  document.getElementById('app').innerHTML=h;
+  full('04','Batch #'+d.id,'一括',h+'</div>');
+}
+// One view over the whole screen. Its scroll position survives a reload of the same view.
+let fullAt='';
+function full(n,title,jp,h){
+  const b=document.querySelector('.panel.whole .body'), y=b&&fullAt===title?b.scrollTop:0;
+  $('app').innerHTML=panel(n,title,jp,h,{cls:'grow whole'}); fullAt=title;
+  $('app').querySelector('.body').scrollTop=y;
 }
 
 async function act(what,id,action,val){
   const body=new URLSearchParams({what,id,action:action||'',approved:val??'',
     hash:(what==='scan_start'||what==='scan_fresh')&&val?'1':''});
   if(what==='fw_install'){
-    document.getElementById('app').innerHTML=`${imperialSvg()}<div class=row style="text-align:center;padding:20px"><p style="font:11px/1.5 var(--mono);color:#9aa2b4">Installing update and restarting...</p></div>`;
+    $('app').innerHTML=`<div class=spin><div>${imperialSvg()}<p class=note>Installing the update and restarting. The page comes back by itself.</p></div></div>`;
   }
   await api('/api/act',{method:'POST',body});
-  if(what==='fw_install'){ fwCache=null; asCache=null; homeDrawn=false; return; }
+  if(what==='fw_install'){ return comeBack(); }
   setTimeout(()=>view.kind==='batch'?show(view.id)
     :(view.kind==='damaged'?dmg():home()),350);
 }
 
-home();
+// After an update the page itself is new as well, so wait for the restart and load it.
+async function comeBack(){
+  await new Promise(r=>setTimeout(r,3500));
+  for(let i=0;i<60;i++){
+    try{ if((await fetch('/api/job',{cache:'no-store'})).ok) return location.reload(); }catch(e){}
+    await new Promise(r=>setTimeout(r,1500));
+  }
+  location.reload();
+}
+
+
+/* ---- screen saver engine ----------------------------------------------
+   netrunner's saver.js, pasted in as it is: the updater fetches three
+   files, so everything the page needs has to be in this one. Change it
+   there and copy it over. This page's own scenes follow below. */
+// The screen saver engine, used by the main page (saver-main.js), the duplicates page (saver-dupes.js) and nz-ingest's page, which has
+// this file pasted in as it is. It knows nothing about the page: Saver(cfg) gets
+//   scenes(kit)   the drawing helpers in, {id: scene} out. A scene is draw(m, f): m is what it wants to remember, f = {w, h, u, c, fonts}
+//                 is this frame: the screen, u = a hundredth of it, c.t the seconds since the scene began, c.dt since the last frame
+//   plan()        the scenes to show now, as {id, n, title}, in order. Each gets a minute.
+//   hud()         {right, level, bad: [texts], lost, gone} for the line at the top
+//   ready(), motion(), minutes(), blocked(), busy(), after()    see where they are used
+// It starts after minutes() without input, with the key S, or by start(true). Any key, mouse or touch ends it, and that first press does
+// nothing else.
+function Saver(cfg) {
+  const SECS = 60, CY = "#00f0ff", MA = "#ff2a6d", YE = "#f9f002", VI = "#b967ff", WH = "#ffffff", TX = "#d7dcff", DI = "#7d82ab", FA = "#2a2744", T = Math.PI * 2;
+  const box = document.createElement("div"), cv = document.createElement("canvas"), x = cv.getContext("2d");
+  const css = document.createElement("style");
+  css.textContent = `#sav{position:fixed;inset:0;z-index:80;background:#05040a;opacity:0;transition:opacity .35s;cursor:none}#sav[hidden]{display:none}#sav.on{opacity:1}
+#sav canvas{display:block;width:100%;height:100%;transition:opacity 2s}body.dim #sav canvas{opacity:.1}
+#sav::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(0,0,0,.24) 0 1px,transparent 1px 3px)}.flat #sav::after{display:none}`;
+  document.head.append(css); box.id = "sav"; box.hidden = true; box.append(cv); document.body.append(box);
+  let w = 0, h = 0, u = 1, on = false, began = 0, sceneAt = 0, list = [], at = 0, c = null, last = 0, res = 1.5, slow = 0, input = Date.now(), from = null, full = false, fonts = ["", ""], dead = 0;
+
+  // ---- drawing helpers ------------------------------------------------------------------------------------------
+  const rnd = (a = 1, b = 0) => b + Math.random() * (a - b), clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v)), ease = v => 1 - (1 - clamp(v)) ** 3;
+  const noise = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };                 // always the same for the same n
+  const hue = l => l === "crit" ? MA : l === "warn" ? YE : CY, many = n => Math.round(n || 0).toLocaleString("en-US");
+  function text(s, px, py, em, color = TX, { a = "left", d = false, b = 600, o = 1, sp = 0, max } = {}) {
+    x.globalAlpha = o; x.fillStyle = color; x.textAlign = a; x.font = `${b} ${em * u}px ${fonts[d ? 0 : 1]}`;
+    if ("letterSpacing" in x) x.letterSpacing = sp * u + "px";
+    max ? x.fillText(s, px, py, max) : x.fillText(s, px, py);
+    if ("letterSpacing" in x) x.letterSpacing = "0px";
+    x.globalAlpha = 1;
+  }
+  const typed = (s, t, rate = 28) => String(s).slice(0, Math.max(0, Math.floor(t * rate)));
+  /** A stroke with a halo; path() draws it. */
+  function glow(color, wide, path, o = 1) {
+    x.strokeStyle = color; x.lineCap = "round"; x.lineJoin = "round";
+    for (const [k, a] of [[5, .1], [2.4, .22], [1, 1]]) { x.globalAlpha = a * o; x.lineWidth = wide * k; x.beginPath(); path(); x.stroke(); }
+    x.globalAlpha = 1;
+  }
+  const arcs = (px, py, r, a, b, wide, color, o = 1) => b > a && glow(color, wide, () => x.arc(px, py, r, a - T / 4, b - T / 4), o);
+  function ring(px, py, r, a, b, wide, color, o = 1) { x.globalAlpha = o; x.strokeStyle = color; x.lineCap = "butt"; x.lineWidth = wide; x.beginPath(); x.arc(px, py, r, a - T / 4, b - T / 4); x.stroke(); x.globalAlpha = 1; }
+  function dot(px, py, r, color, o = 1) { x.fillStyle = color; x.globalAlpha = o * .2; x.beginPath(); x.arc(px, py, r * 2.6, 0, T); x.fill(); x.globalAlpha = o; x.beginPath(); x.arc(px, py, r, 0, T); x.fill(); x.globalAlpha = 1; }
+  function graph(v, px, py, gw, gh, color, { show = 1, top, low = 0 } = {}) {
+    const n = v.length, live = v.filter(y => y != null), hi = top || Math.max(...live, 1e-9) * 1.1, X = i => px + gw * i / (n - 1), Y = y => py + gh - gh * clamp((y - low) / (hi - low || 1));
+    if (live.length < 2) return;
+    const end = Math.max(2, Math.floor(n * clamp(show)));
+    const path = () => { let pen = false; for (let i = 0; i < end; i++) { if (v[i] == null) { pen = false; continue; } pen ? x.lineTo(X(i), Y(v[i])) : x.moveTo(X(i), Y(v[i])); pen = true; } };
+    x.beginPath(); path(); x.lineTo(X(end - 1), py + gh); x.lineTo(px, py + gh); x.closePath();
+    const g = x.createLinearGradient(0, py, 0, py + gh); g.addColorStop(0, color + "55"); g.addColorStop(1, color + "00"); x.fillStyle = g; x.fill();
+    glow(color, u * .16, path);
+    if (v[end - 1] != null) dot(X(end - 1), Y(v[end - 1]), u * .4, WH);
+  }
+  function stars(m, speed) {                                 // flying through them
+    m.stars = m.stars || Array.from({ length: 420 }, () => [rnd(1, -1), rnd(1, -1), rnd()]);
+    x.lineCap = "round";
+    m.stars.forEach(s => {
+      const z0 = s[2]; s[2] -= speed * c.dt;
+      if (s[2] <= .02) { s[0] = rnd(1, -1); s[1] = rnd(1, -1); s[2] = 1; return; }
+      const X = z => w / 2 + s[0] / z * w * .3, Y = z => h / 2 + s[1] / z * h * .3;
+      x.globalAlpha = clamp(1.1 - s[2]); x.strokeStyle = s[0] > .6 ? VI : s[1] > .7 ? CY : WH; x.lineWidth = u * .14 * (1.3 - s[2]);
+      x.beginPath(); x.moveTo(X(z0 + speed * .02), Y(z0 + speed * .02)); x.lineTo(X(s[2]), Y(s[2])); x.stroke();
+    });
+    x.globalAlpha = 1;
+  }
+  function floor(top, o = .3) {                              // a grid that runs towards you
+    x.strokeStyle = VI; x.lineWidth = Math.max(1, u * .08);
+    for (let i = 0; i < 16; i++) { const z = (i + 1 - c.t * .5 % 1) / 16, y = top + (h - top) * z * z; x.globalAlpha = o * z; x.beginPath(); x.moveTo(0, y); x.lineTo(w, y); x.stroke(); }
+    for (let i = -14; i <= 14; i++) { x.globalAlpha = o * .6; x.beginPath(); x.moveTo(w / 2 + i * w * .03, top); x.lineTo(w / 2 + i * w * .22, h); x.stroke(); }
+    x.globalAlpha = 1;
+  }
+  /** Things that fly: each call moves them one frame on. make() gives a new one, step(p) draws it and says whether it lives on. */
+  function swarm(m, key, n, make, step) { const l = m[key] = m[key] || []; while (l.length < n) l.push(make(!l.length || c.t < 1)); m[key] = l.filter(step); }
+  const facts = (rows, px, py, { em = 1.7, gap = 4.1, a = 0 } = {}) => rows.filter(r => r[1] != null && r[1] !== "").forEach(([k, v, color], i) => {
+    const t = c.t - a - i * .25;
+    text(typed(k.toUpperCase(), t), px, py + i * gap * u, em * .62, DI, { sp: .14 });
+    text(typed(v, t - .15), px, py + (i * gap + em * 1.05) * u, em, color || WH, { b: 800, max: w - px - 2 * u });
+  });
+
+  // ---- the frame around every scene -----------------------------------------------------------------------------
+  function hud(p) {
+    const s = cfg.hud(), dx = Math.sin(c.now / 47) * u * .5, dy = Math.cos(c.now / 61) * u * .35, e = 3 * u, bad = s.bad || [], lost = s.lost, col = lost ? MA : hue(s.level);     // drifts, so nothing burns in
+    x.save(); x.translate(dx, dy);
+    x.fillStyle = MA; text(p.n, e, 4.6 * u, 1.5, MA, { d: true, b: 700, sp: .3 }); text(typed(p.title, c.t, 22), e + 3.4 * u, 4.6 * u, 2.4, YE, { d: true, b: 700, sp: .55 });
+    text(lost ? "LINK LOST" : s.right, w - e, 4.6 * u, 1.7, col, { a: "right", d: true, b: 700, sp: .25 });
+    if (bad.length || lost) text(lost ? s.gone : bad.length > 1 ? `▲ ${bad[Math.floor(c.now / 5) % bad.length]}   (${bad.length} problems)` : `▲ ${bad[0]}`, w - e, 7 * u, 1.35, col, { a: "right", max: w * .5 });
+    glow(col, u * .1, () => { const k = 2.2 * u, L = 1.4 * u, B = h - 1.4 * u, W = w - 1.4 * u; x.moveTo(L, L + k); x.lineTo(L, L); x.lineTo(L + k, L); x.moveTo(W - k, L); x.lineTo(W, L); x.lineTo(W, L + k); x.moveTo(W, B - k); x.lineTo(W, B); x.lineTo(W - k, B); x.moveTo(L + k, B); x.lineTo(L, B); x.lineTo(L, B - k); }, .8);
+    const bw = w - 2 * e, by = h - 2.5 * u;
+    x.fillStyle = FA; x.fillRect(e, by, bw, u * .16); x.fillStyle = col; x.fillRect(e, by, bw * clamp(c.t / SECS), u * .16);
+    if (list.length > 1) text(`NEXT  ${list[(at + 1) % list.length].title}`, w - e, by - u, 1.05, DI, { a: "right", d: true, sp: .25 });
+    x.restore();
+  }
+  function tear(k) {                                         // the cut between two scenes
+    const dpr = cv.width / w;
+    for (let i = 0; i < 14; i++) { const y = rnd(h), b = rnd(h * .07, h * .01), dx = rnd(1, -1) * 16 * u * k; x.drawImage(cv, 0, y * dpr, cv.width, b * dpr, dx, y, w, b); }
+    x.globalAlpha = k * .35; x.fillStyle = noise(Math.floor(c.t * 30)) > .5 ? CY : MA; x.fillRect(0, rnd(h), w, u * rnd(3, .5)); x.globalAlpha = 1;
+  }
+
+  const SCENES = cfg.scenes({ SECS, CY, MA, YE, VI, WH, TX, DI, FA, T, x, rnd, clamp, ease, noise, hue, many, text, typed, glow, arcs, ring, dot, graph, stars, floor, swarm, facts });
+
+  // ---- running --------------------------------------------------------------------------------------------------
+  function fit() {
+    const k = Math.min(res, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+    if (w === W && h === H && cv.width === Math.round(W * k)) return;
+    w = W; h = H; cv.width = Math.round(w * k); cv.height = Math.round(h * k); u = Math.min(w / 100, h / 56);
+  }
+  const plan = () => cfg.plan().filter(p => SCENES[p.id]);
+  function next(i) { at = i; sceneAt = performance.now(); c = { m: {}, t: 0, dt: 0 }; last = sceneAt; }
+  function frame(ts) {
+    if (!on) return;
+    requestAnimationFrame(frame);
+    const calm = !cfg.motion() || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (calm && ts - last < 1000) return;                    // animations off: a still picture that is renewed every second
+    if (ts - sceneAt > SECS * 1000) { const id = list[at].id; list = plan(); if (!list.length) return stop(); next((list.findIndex(p => p.id === id) + 1) % list.length); }
+    fit();
+    c.dt = clamp((ts - last) / 1000, 0, .1); if (!calm) { slow = slow * .97 + (ts - last) * .03; if (slow > 45 && res > .6 && c.t > 4) { res = Math.min(res, devicePixelRatio || 1) * .8; slow = 16; } }      // a slow screen gets fewer pixels
+    last = ts; c.t = Math.max(0, (ts - sceneAt) / 1000); c.now = ts / 1000;
+    const k = cv.width / w;
+    x.setTransform(k, 0, 0, k, 0, 0); x.globalAlpha = 1; x.fillStyle = "#05040a"; x.fillRect(0, 0, w, h);
+    try { SCENES[list[at].id](c.m, { w, h, u, c, fonts }); } catch (e) { console.error("saver", list[at].id, e); sceneAt = -1e9; if (++dead > 20) return stop(); }     // skip a scene that can't be drawn
+    x.setTransform(k, 0, 0, k, 0, 0); hud(list[at]);
+    if (!calm && c.t < .55) tear(1 - c.t / .55); else if (!calm && c.t > SECS - .4) tear((c.t - SECS + .4) / .4);
+  }
+  function start(byHand, id) {
+    if (on || !cfg.ready()) return;
+    list = plan();
+    if (!list.length) return;
+    const css = getComputedStyle(document.documentElement); fonts = [css.getPropertyValue("--disp"), css.getPropertyValue("--mono")];
+    on = true; began = Date.now(); from = null; dead = 0; box.hidden = false; void box.offsetWidth; box.classList.add("on");
+    if (byHand && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().then(() => { full = true; if (!on) leave(); }).catch(() => {});
+    next(Math.max(0, id ? list.findIndex(p => p.id === id) : at % list.length));
+    requestAnimationFrame(frame);
+  }
+  function leave() { if (full && document.fullscreenElement) document.exitFullscreen().catch(() => {}); full = false; }
+  function stop() {
+    if (!on) return;
+    on = false; input = Date.now(); at++;                    // the next time goes on with the next panel
+    box.classList.remove("on"); setTimeout(() => { if (!on) box.hidden = true; }, 400);
+    leave(); if (cfg.after) cfg.after();
+  }
+  ["keydown", "mousemove", "pointerdown", "click", "wheel", "touchstart"].forEach(ev => addEventListener(ev, e => {
+    input = Date.now();
+    if (!on) return;
+    e.stopPropagation(); if (ev === "keydown" || ev === "click") e.preventDefault();
+    if (Date.now() - began < 900 || e.repeat) return;        // the press that started it, and the mouse coming to rest
+    if (ev === "mousemove") { from = from || [e.screenX, e.screenY]; if (Math.hypot(e.screenX - from[0], e.screenY - from[1]) < 8) return; }
+    stop();
+  }, { capture: true, passive: false }));
+  document.addEventListener("fullscreenchange", () => { if (on && !document.fullscreenElement) stop(); });
+  addEventListener("keydown", e => { if (e.key === "s" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest("input,textarea") && !(cfg.blocked && cfg.blocked())) start(true); });
+  setInterval(() => { const min = cfg.minutes(); if (!on && min > 0 && Date.now() - input > min * 60000 && !document.hidden && !(cfg.busy && cfg.busy())) start(false); }, 1000);
+
+  return { start, stop, on: () => on };
+}
+
+/* ---- screen saver scenes ----------------------------------------------
+   One minute each, all drawn from what this app knows about the archive:
+   /api/shape (the whole archive, renewed every ten minutes), the snapshot
+   on the page, and the live scan. A scene without data is left out. */
+let shAt=0;
+async function loadShape(){
+  if(Date.now()-shAt<600000&&shCache) return;
+  shAt=Date.now(); try{ const r=await fetch('/api/shape'); if(r.ok) shCache=await r.json(); }catch(e){}
+}
+setTimeout(loadShape,4000);
+setInterval(()=>{ if(SAVER.on()||Date.now()-shAt>3600000) loadShape(); },60000);
+const SAVER=Saver({
+  ready:()=>DS&&JS, motion:()=>SET.motion, minutes:()=>SET.saver,
+  after:()=>{ if(view.kind==='home') home().catch(()=>{}); },
+  hud:()=>({right:JS.running?`SCAN ${JS.total?Math.floor(JS.pct)+'%':''}`:(DS.batches||[]).some(b=>b.state==='review')?'BATCH WAITING':DS.waiting?`${num(DS.waiting)} IN DROP`:'READY',
+    level:!JS.running&&((DS.batches||[]).some(b=>b.state==='review')||DS.waiting)?'warn':'ok',lost:lastOk&&Date.now()-lastOk>15000,gone:"nz-ingest doesn't answer"}),
+  plan(){
+    const s=shCache||{}, v=k=>(s[k]||[]).length, a=asCache||{};
+    return [[JS.running,'scan','02','LIVE SCAN'],[DS.manifest,'archive','01','ARCHIVE'],[v('months')>1,'years','08','EVERY YEAR'],[v('samples')||(a.samples||[]).length,'frames','06','SAMPLE FRAMES'],
+      [v('models'),'cameras','09','CAMERAS'],[v('hours')>1,'clock','10','AROUND THE CLOCK'],[v('verdicts'),'check','05','INTEGRITY'],[v('folders')>1,'folders','11','WHERE IT LIVES'],[v('actions'),'sort','04','SORTED SO FAR']]
+      .filter(q=>q[0]).map(([,id,n,title])=>({id,n,title}));
+  },
+  scenes({SECS,CY,MA,YE,VI,WH,TX,DI,FA,T,x,rnd,clamp,ease,noise,many,text,typed,glow,arcs,ring,dot,graph,stars,floor,swarm,facts}){
+    const size=fmtBytes, code=hashOf, HUES=[CY,VI,YE,MA,'#ff9f1c','#5cff9d'];
+    /** A frame as a picture: sky and sun of its hour, hills from its name. */
+    const scape=(X,Y,W,H,f,o=1,rich=true)=>{
+      const s=skyOf(f.dt), n=code(f.path);
+      x.save(); x.globalAlpha=o; x.beginPath(); x.rect(X,Y,W,H); x.clip();
+      const g=x.createLinearGradient(0,Y,0,Y+H); g.addColorStop(0,s.top); g.addColorStop(.75,s.low); x.fillStyle=g; x.fillRect(X,Y,W,H);
+      if(rich&&!s.day) for(let k=0;k<24;k++){ x.fillStyle=WH; x.globalAlpha=o*.7*noise(k+n); x.fillRect(X+W*noise(n+k*3),Y+H*.55*noise(n+k*7),Math.max(1,W*.004),Math.max(1,W*.004)); }
+      x.globalAlpha=o; x.fillStyle=s.day?'#fff3c4':'#dfe6ff'; x.beginPath(); x.arc(X+s.sx*W,Y+s.sy*H,H*(s.day?.1:.06),0,T); x.fill();
+      for(let k=0;k<3;k++){ x.fillStyle=['#1d2f55','#142040','#0a1026'][k]; x.beginPath(); x.moveTo(X,Y+H); const m=rich?28:8; for(let i=0;i<=m;i++) x.lineTo(X+W*i/m,Y+H*hill(n,k,i/m)); x.lineTo(X+W,Y+H); x.fill(); }
+      x.restore(); x.globalAlpha=1;
+    };
+    const pool=()=>{ const s=shCache&&shCache.samples||[]; return s.length?s:asCache&&asCache.samples||[]; };
+    const none={path:'x',dt:''};
+    return {
+      scan(m,{w,h,u,c}){                                     // flying along the read head
+        const j=JS, v=j.rate||0; stars(m,.06+Math.min(.5,v/900));
+        text(j.total?`${j.pct}%`:many(j.done),w/2,h*.36,11,WH,{a:'center',d:true,b:700}); text((j.phase||'scanning').toUpperCase(),w/2,h*.36+3.4*u,1.7,YE,{a:'center',d:true,sp:.4});
+        const bw=w*.7, bx=w*.15, by=h*.5; x.fillStyle=FA; x.fillRect(bx,by,bw,u*1.2); x.fillStyle=CY; x.fillRect(bx,by,bw*clamp((j.pct||0)/100),u*1.2);
+        text(j.file||'',w/2,by+4*u,1.4,TX,{a:'center',max:w*.86});
+        const b=TR.buf.slice(-180); if(b.length>2){ graph(b.map(q=>q.io),bx,h*.64,bw,h*.2,VI); graph(b.map(q=>q.rate),bx,h*.64,bw,h*.2,CY); }
+        [['Done',`${many(j.done)}${j.total?' of '+many(j.total):''}`],['Speed',`${Math.round(v)} files/s`],['Reading',`${(j.io_mb||0).toFixed(0)} MB/s`],['Left',j.eta?hms(j.eta):'\u2014'],['Damage found',many(TR.found)]].forEach(([k,q],i)=>{ const X=w*(.1+.2*i); text(k.toUpperCase(),X,h*.845,1.05,DI,{a:'center',sp:.14}); text(q,X,h*.845+2.1*u,1.6,i===4&&TR.found?MA:WH,{a:'center',b:800,max:w*.18}); });
+      },
+
+      archive(m,{w,h,u,c}){                                  // frames fall into the archive, which is a ring of file types
+        const a=asCache||{formats:{},file_count:DS.manifest}, p=pool(), px=w/2, py=h*.5, R=15*u, f=Object.entries(a.formats||{}).sort((q,r)=>r[1]-q[1]), all=f.reduce((s,q)=>s+q[1],0)||1;
+        swarm(m,'p',44,first=>({a:rnd(T),d:first?rnd(5,1.2):rnd(5,3.8),v:rnd(.42,.18),s:rnd(3.4,1.8),r:rnd(.5,-.5),f:p[Math.floor(rnd(p.length))]||none}),q=>{
+          q.d-=q.v*c.dt*(.5+2/q.d); q.a+=c.dt*.5/q.d; const X=px+Math.cos(q.a)*R*q.d, Y=py+Math.sin(q.a)*R*q.d*.8, z=q.s*u*clamp(q.d/3,.15,1.25), o=clamp((q.d-1)*1.6,0,1);
+          x.save(); x.translate(X,Y); x.rotate(q.r+c.t*.12*Math.sign(q.r)); x.globalAlpha=o; x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,o,false); x.restore(); return q.d>1;
+        });
+        const hole=x.createRadialGradient(px,py,R*.5,px,py,R*1.25); hole.addColorStop(0,'#05040a'); hole.addColorStop(.75,'rgba(5,4,10,.95)'); hole.addColorStop(1,'rgba(5,4,10,0)'); x.fillStyle=hole; x.beginPath(); x.arc(px,py,R*1.25,0,T); x.fill();
+        let g=c.t*.1; f.forEach(([k,q])=>{ const z=q/all*T*ease(c.t/2); arcs(px,py,R,g+.02,g+Math.max(.03,z-.02),u*1.1,colOf(k)); g+=z; });
+        for(let k=0;k<60;k++) ring(px,py,R*.86,k*T/60-c.t*.2,k*T/60-c.t*.2+.03,u*.8,k%5?FA:CY);
+        text(many(a.file_count*ease(c.t/4)),px,py+1.2*u,5,WH,{a:'center',d:true,b:700,max:R*1.5}); text('FILES IN THE ARCHIVE',px,py+4.4*u,1.2,DI,{a:'center',sp:.25}); if(a.total_size) text(size(a.total_size),px,py-5*u,2,CY,{a:'center'});
+        x.globalAlpha=.72; x.fillStyle='#05040a'; x.fillRect(3*u,h*.2,21*u,Math.min(h*.46,24*u)); x.fillRect(w-29*u,h*.2,27*u,(f.length*3+3)*u); x.globalAlpha=1;
+        facts([['With hashes',many(DS.hashed)],['Need a look',many(DS.damaged),DS.damaged?MA:WH],['Drop folder',DS.waiting?`${many(DS.waiting)} waiting`:'empty',DS.waiting?YE:WH],['Mode',DS.readonly?'read-only':'filing']],5*u,h*.26,{gap:5});
+        f.forEach(([k,q],i)=>text(typed(`${nameOf(k)}  ${many(q)}`,c.t-.5-i*.3),w-5*u,h*.26+i*3*u,1.7,colOf(k),{a:'right',b:800}));
+      },
+
+      years(m,{w,h,u,c}){                                    // every year is a ridge, its months the peaks; the newest is in front
+        const s=shCache; if(m.of!==s){ m.of=s; const y={}; s.months.forEach(([k,n])=>{ const [a,b]=k.split(':').map(Number); if(b<1||b>12) return; (y[a]=y[a]||Array(12).fill(0))[b-1]+=n; });
+          const now=new Date().getFullYear(); m.y=Object.entries(y).map(([a,v])=>[+a,v,v.reduce((p,q)=>p+q,0)]).filter(q=>q[0]<=now+1).sort((p,q)=>p[0]-q[0]).slice(-26); m.top=Math.max(1,...m.y.flatMap(q=>q[1])); }
+        const n=m.y.length, pick=Math.floor(c.t/3)%n, at=n-1-pick, N=72, Y1=h*.86, Y0=h*.36, X0=w*.17, W=w*.7;
+        m.lift=(m.lift||m.y.map(()=>0)).map((q,i)=>q+((i===at?1:0)-q)*Math.min(1,c.dt*5));
+        m.y.forEach(([yr,v,sum],i)=>{
+          const f=n>1?i/(n-1):1, base=Y0+(Y1-Y0)*f, sc=.72+.28*f, L=m.lift[i], H=h*(.24+.06*L)*ease(c.t/2-i*.05), xs=X0+W*(1-sc)/2, ww=W*sc, col=L>.5?YE:i%2?VI:CY;
+          const Y=k=>{ const p=k/N*12-.5; let q=0; for(let j=0;j<12;j++) q+=Math.sqrt(v[j]/m.top)*Math.exp(-((p-j)**2)/.34); return base-q*H-noise(k+yr*9)*u*.22-Math.sin(c.t*1.6+k*.4+i)*u*.07; };
+          x.beginPath(); x.moveTo(xs,base+u*.4); for(let k=0;k<=N;k++) x.lineTo(xs+ww*k/N,Y(k)); x.lineTo(xs+ww,base+u*.4); x.closePath();
+          const g=x.createLinearGradient(0,base-H,0,base); g.addColorStop(0,L>.5?'#4a4300':'#1a1440'); g.addColorStop(1,'#05040a'); x.fillStyle=g; x.globalAlpha=.94; x.fill(); x.globalAlpha=1;
+          x.strokeStyle=col; x.lineJoin='round'; for(const [wd,o] of L>.3?[[.55,.2],[.17,1]]:[[.13,.45+.5*f]]){ x.globalAlpha=o; x.lineWidth=u*wd; x.beginPath(); for(let k=0;k<=N;k++) k?x.lineTo(xs+ww*k/N,Y(k)):x.moveTo(xs,Y(0)); x.stroke(); } x.globalAlpha=1;
+          if(L>.5||n<14||i%2===n%2) text(String(yr),xs-u,base+.3*u,1.1+.7*L,L>.5?YE:DI,{a:'right',b:L>.5?800:600});
+          if(L>.5) text(many(sum),xs+ww+u,base+.3*u,1.7,YE,{b:800});
+        });
+        'JFMAMJJASOND'.split('').forEach((q,i)=>text(q,X0+W*(i+.5)/12,Y1+2.6*u,1.2,DI,{a:'center'}));
+        const [yr,v,sum]=m.y[at], b=v.indexOf(Math.max(...v)); text(String(yr),5*u,h*.24,7,WH,{d:true,b:700}); text(`${many(sum)} photos, most of them in ${new Date(2000,b,1).toLocaleDateString('en-US',{month:'long'})}`,24*u,h*.24,1.7,TX,{max:w-30*u});
+      },
+
+      frames(m,{w,h,u,c}){                                   // film strips run past, one frame is up on the screen
+        const p=pool(), each=6, i=Math.floor(c.t/each), f=p[i%p.length], t=c.t%each;
+        [[.2,-1,.8],[.8,1,.8]].forEach(([cy,dir,o],r)=>{ const H=9.5*u, W=H*1.5, gap=1.2*u, Y=h*(r?.82:.235)-H/2, off=c.t*3.2*u*dir, n=Math.ceil(w/(W+gap))+2, first=Math.floor(-off/(W+gap))-1; x.globalAlpha=.9; x.fillStyle='#0e0b1f'; x.fillRect(0,Y-1.7*u,w,H+3.4*u); x.globalAlpha=1;
+          for(let k=first;k<first+n;k++){ const X=k*(W+gap)+off, q=p[((k*(r?3:1)+r*5)%p.length+p.length)%p.length]; scape(X,Y,W,H,q,o*.75,false); for(let s=0;s<6;s++){ x.fillStyle='#3a3563'; x.fillRect(X+W*(s+.3)/6,Y-1.25*u,W/14,.8*u); x.fillRect(X+W*(s+.3)/6,Y+H+.45*u,W/14,.8*u); } } });
+        const H=Math.min(h*.36,24*u), W=H*1.5, X=w/2-W*.98, Y=h*.525-H/2, k=ease(t/.8); x.fillStyle='#05040a'; x.fillRect(X-u,Y-u,W*2+16*u>w?w:W*1.96+2*u,H+2*u);
+        x.save(); x.beginPath(); x.rect(X,Y+H*(1-k)/2,W,H*k); x.clip(); scape(X,Y,W,H,f); x.restore(); glow(WH,u*.15,()=>x.rect(X,Y,W,H),.8);
+        const sweep=clamp(t/1.6); if(sweep<1){ x.fillStyle=CY; x.globalAlpha=.7; x.fillRect(X,Y+H*sweep,W,u*.25); x.globalAlpha=1; }
+        const tx=X+W+3*u, d=fmtDT(f.dt).split(' '), mw=w-tx-3*u; text(typed(d[0],t-.3),tx,Y+4*u,3.4,WH,{d:true,b:700,max:mw}); text(typed(d[1]||'',t-.6),tx,Y+6.8*u,1.9,YE,{b:800});
+        text(typed((f.model||'').toUpperCase(),t-.8),tx,Y+10.6*u,1.9,CY,{b:800,max:mw}); text(typed(`${size(f.size)} \u00b7 ${nameOf(f.fmt)}`,t-1),tx,Y+13.2*u,1.4,TX,{max:mw});
+        const seg=String(f.path).split('/'), file=seg.pop(); text(typed(file,t-1.2,40),tx,Y+16.6*u,1.4,WH,{max:mw}); text(typed(seg.join('/'),t-1.3,60),tx,Y+18.8*u,1.15,DI,{max:mw});
+      },
+
+      cameras(m,{w,h,u,c}){                                  // the blades of a lens close, and open on the next camera
+        const l=shCache.models, all=l.reduce((s,q)=>s+q[1],0), each=6, i=Math.floor(c.t/each)%l.length, q=l[i], t=c.t%each, px=w*.35, py=h*.52, R=Math.min(w*.27,20*u), col=HUES[i%HUES.length];
+        const open=.12+.62*Math.min(ease(t/1.1),ease((each-t)/.7)), n=8, r=R*open, tw=c.t*.05+(1-open)*1.1;
+        for(let k=0;k<3;k++) ring(px,py,R*(1.08+k*.09),0,T,u*(k===1?1.5:.2),k===1?'#17132f':FA);
+        for(let k=0;k<72;k++) ring(px,py,R*1.17,k*T/72+c.t*.05,k*T/72+c.t*.05+.02,u*1.1,k%6?'#453d78':col);
+        const g=x.createRadialGradient(px,py,0,px,py,r*1.2); g.addColorStop(0,'#ffffff'); g.addColorStop(.12,col); g.addColorStop(.6,'#1a1046'); g.addColorStop(1,'#05040a'); x.fillStyle=g; x.beginPath(); x.arc(px,py,R*.98,0,T); x.fill();
+        for(let k=0;k<5;k++){ const e=k/5; x.globalAlpha=.16; x.fillStyle=k%2?col:WH; x.beginPath(); x.arc(px-r*(.55-e*1.1),py-r*(.45-e*.9),r*(.1+.12*noise(k+3)),0,T); x.fill(); } x.globalAlpha=1;
+        for(let k=0;k<n;k++){ const a=k/n*T+tw, b=a+T/n, P=(an,d)=>[px+Math.cos(an)*d,py+Math.sin(an)*d], [ax,ay]=P(a,r), [bx,by]=P(b,r); const ex=bx-ax, ey=by-ay, L=Math.hypot(ex,ey)||1, S=R*1.5;
+          x.save(); x.beginPath(); x.arc(px,py,R,0,T); x.clip(); x.beginPath(); x.moveTo(ax,ay); x.lineTo(ax+ex/L*S,ay+ey/L*S); x.lineTo(px+Math.cos(b+.9)*S*1.4,py+Math.sin(b+.9)*S*1.4); x.lineTo(px+Math.cos(b)*S*1.4,py+Math.sin(b)*S*1.4); x.lineTo(px+Math.cos(a)*S*1.4,py+Math.sin(a)*S*1.4); x.closePath();
+          const e=x.createLinearGradient(ax,ay,px+Math.cos(a+.4)*R,py+Math.sin(a+.4)*R); e.addColorStop(0,'#3a3368'); e.addColorStop(1,'#0c0a1c'); x.fillStyle=e; x.fill(); x.strokeStyle=col; x.globalAlpha=.55; x.lineWidth=u*.1; x.beginPath(); x.moveTo(ax,ay); x.lineTo(ax+ex/L*S,ay+ey/L*S); x.stroke(); x.restore(); }
+        const X=w*.66, mw=w-X-4*u; text(typed(q[0],t),X,h*.28,3.4,WH,{d:true,b:700,max:mw}); text(many(q[1]*ease(t/1.5)),X,h*.28+6*u,4.6,col,{d:true,b:700}); text(`PHOTOS, ${Math.max(1,Math.round(100*q[1]/all))}% OF THE TOP ${l.length}`,X,h*.28+8.4*u,1.1,DI,{sp:.12,max:mw}); text(q[2]===q[3]?`taken in ${q[2]}`:`${q[2]} to ${q[3]}`,X,h*.28+11.4*u,1.7,YE,{b:800});
+        const y0=h*.28+15*u; l.forEach((b,k)=>{ const Y=y0+k*1.9*u; if(Y>h-6*u) return; x.fillStyle=k===i?HUES[k%6]:FA; x.fillRect(X,Y,Math.max(u*.3,mw*b[1]/l[0][1]),u*.7); });
+      },
+
+      clock(m,{w,h,u,c}){                                    // 24 hours round the dial, long where most photos were taken
+        const v=Array(24).fill(0); shCache.hours.forEach(([k,n])=>{ if(k>=0&&k<24) v[k]=n; }); const top=Math.max(1,...v), px=w/2, py=h*.52, r=9*u, R=12*u, hh=c.t*24/SECS%24, now=Math.floor(hh), best=v.indexOf(top), sky=skyOf(`2000:01:01 ${String(now).padStart(2,'0')}:${String(Math.floor(hh%1*60)).padStart(2,'0')}`);
+        const g=x.createRadialGradient(px,py,r,px,py,Math.max(w,h)*.7); g.addColorStop(0,sky.low); g.addColorStop(.6,sky.top); g.addColorStop(1,'#05040a'); x.globalAlpha=.42; x.fillStyle=g; x.fillRect(0,0,w,h); x.globalAlpha=1;
+        for(let k=0;k<24;k++){ const a=(k+.5)/24*T, len=R*Math.sqrt(v[k]/top)*ease(c.t/1.5-k*.03), on=k===now, col=on?YE:k>=6&&k<20?CY:VI; ring(px,py,r+len/2+u*.6,a-T/24*.4,a+T/24*.4,Math.max(u*.3,len),col,on?1:.6); const d=r+R+2.6*u; if(k%3===0||on) text(String(k).padStart(2,'0'),px+Math.sin(k/24*T)*d,py-Math.cos(k/24*T)*d+.5*u,1.3,on?YE:DI,{a:'center',b:800}); }
+        ring(px,py,r,0,T,u*.12,WH,.6); const a=hh/24*T, X=px+Math.sin(a)*(r-1.7*u), Y=py-Math.cos(a)*(r-1.7*u); dot(X,Y,u*.75,sky.day?'#ffe28a':'#dfe6ff'); glow(WH,u*.08,()=>{ x.moveTo(px+Math.sin(a)*r,py-Math.cos(a)*r); x.lineTo(px+Math.sin(a)*(r+R+u),py-Math.cos(a)*(r+R+u)); },.6);
+        const late=v.slice(0,5).reduce((s,q)=>s+q,0), all=v.reduce((s,q)=>s+q,0)||1; text(`${String(now).padStart(2,'0')}:${String(Math.floor(hh%1*60)).padStart(2,'0')}`,px,py+.4*u,3.6,WH,{a:'center',d:true,b:700}); text(many(v[now]),px,py+3*u,1.6,YE,{a:'center',b:800}); text('PHOTOS THIS HOUR',px,py+4.6*u,.8,DI,{a:'center',sp:.1});
+        facts([['Busiest hour',`${String(best).padStart(2,'0')}:00 to ${String((best+1)%24).padStart(2,'0')}:00`,CY],['Taken in it',many(top)],['Midnight to five',`${many(late)} (${(100*late/all).toFixed(late/all<.1?1:0)}%)`,VI],['With a time',many(all)]],5*u,h*.24,{gap:5});
+      },
+
+      check(m,{w,h,u,c}){                                    // the archive as cells; a beam reads them, the damaged ones stay lit
+        const l=shCache.verdicts.map(([k,n])=>[k||'OTHER',n]), all=l.reduce((s,q)=>s+q[1],0)||1, bad=l.filter(q=>['ZERO','TRUNCATED','HEADER_BAD','NO_MOOV','ERROR'].includes(q[0])), nb=bad.reduce((s,q)=>s+q[1],0), C={ZERO:MA,TRUNCATED:YE,HEADER_BAD:'#ff9f1c',NO_MOOV:VI,ERROR:WH}, z=1.75*u, X0=4*u, W=w>h?w*.7:w-8*u, Y0=h*.17, H=h*.7, cols=Math.floor(W/z), rows=Math.floor(H/z), N=cols*rows, each=all/N, cyc=9, k=c.t%cyc/cyc*1.25;
+        if(m.n!==N||m.of!==shCache){ m.n=N; m.of=shCache; m.c=Array(N).fill(null); let s=0; bad.forEach(([v,n])=>{ for(let i=0;i<Math.max(1,Math.round(n/each));i++) m.c[Math.floor(noise(++s*3.3)*N)]=v; }); }
+        for(let i=0;i<N;i++){ const a=i%cols, b=Math.floor(i/cols), d=k-(a/cols+.12*Math.sin(b*.35)*.2), lit=d>0?Math.exp(-d*7):0, v=m.c[i], X=X0+a*z, Y=Y0+b*z;
+          if(v){ x.globalAlpha=.55+.45*Math.sin(c.t*4+i); x.fillStyle=C[v]; x.fillRect(X,Y,z*.78,z*.78); } else { x.globalAlpha=.13+.1*noise(i)+lit*.8; x.fillStyle=lit>.5?WH:CY; x.fillRect(X,Y,z*.78,z*.78); } }
+        x.globalAlpha=1; if(k<1) glow(CY,u*.2,()=>{ x.moveTo(X0+k*cols*z,Y0-u); x.lineTo(X0+k*cols*z,Y0+rows*z+u); });
+        const X=w>h?w*.75:5*u, y=w>h?h*.24:h*.9; text(`${(100*(1-nb/all)).toFixed(nb/all<.01?2:1)}%`,X,y,5,WH,{d:true,b:700}); text('PASSED THE CHECK',X,y+2.4*u,1.2,CY,{sp:.2});
+        if(w>h){ facts(bad.map(([v,n])=>[({ZERO:'Empty',TRUNCATED:'Cut short',HEADER_BAD:'Structure unknown',NO_MOOV:'Video without index',ERROR:'Could not be read'})[v],many(n),C[v]]),X,y+7*u,{em:2,gap:5.2}); text(`ONE CELL IS ${many(each)} FILES`,X0,h-6.6*u,1.05,DI,{sp:.15}); }
+      },
+
+      folders(m,{w,h,u,c}){                                  // the top folders as planets, bigger with more files
+        const l=shCache.folders, px=w*.5, py=h*.5, max=l[0][1]; stars(m,.006); const sun=x.createRadialGradient(px,py,0,px,py,9*u); sun.addColorStop(0,'#fff'); sun.addColorStop(.2,YE); sun.addColorStop(.45,'rgba(255,42,109,.45)'); sun.addColorStop(1,'rgba(0,0,0,0)'); x.fillStyle=sun; x.beginPath(); x.arc(px,py,9*u,0,T); x.fill();
+        const spot=l.map((q,i)=>{ const e=(i+1)/l.length, rx=9*u+e*(Math.min(w*.46,64*u)-12*u), ry=rx*.36+e*2*u, a=c.t*.32/Math.sqrt(i+1)+i*2.4; return {q,i,rx,ry,a,X:px+Math.cos(a)*rx,Y:py+Math.sin(a)*ry,z:(Math.sin(a)+1)/2,r:u*(.7+3.4*Math.sqrt(q[1]/max))}; });
+        spot.forEach(s=>{ x.strokeStyle=HUES[s.i%6]; x.globalAlpha=.2; x.lineWidth=u*.08; x.beginPath(); x.ellipse(px,py,s.rx,s.ry,0,0,T); x.stroke(); }); x.globalAlpha=1;
+        spot.sort((p,q)=>p.z-q.z).forEach(({q,i,X,Y,z,r})=>{ const e=.65+.5*z, R=r*e, col=HUES[i%6], g=x.createRadialGradient(X-R*.4,Y-R*.4,0,X,Y,R); g.addColorStop(0,WH); g.addColorStop(.3,col); g.addColorStop(1,'#0a0718'); x.fillStyle=g; x.beginPath(); x.arc(X,Y,R,0,T); x.fill(); if(i<2){ x.strokeStyle=col; x.globalAlpha=.7; x.lineWidth=u*.16; x.beginPath(); x.ellipse(X,Y,R*1.7,R*.4,-.3,0,T); x.stroke(); x.globalAlpha=1; }
+          const side=X<w*.82; text(q[0],X+(side?1:-1)*(R*1.2+.8*u),Y,1.45*e,WH,{a:side?'left':'right',b:800,o:.55+.45*z,max:24*u}); text(`${many(q[1])} \u00b7 ${size(q[2])}`,X+(side?1:-1)*(R*1.2+.8*u),Y+1.9*u*e,1.1*e,col,{a:side?'left':'right',o:.55+.45*z}); });
+        text(`${many(shCache.files)} files, by top folder`,5*u,h*.2,1.7,TX);
+      },
+
+      sort(m,{w,h,u,c}){                                     // frames come down the chute and drop into the bin they were sorted to
+        const N={FILE:'filed',DUPLICATE:'duplicates',QUARANTINE:'damaged',CONFLICT:'conflicts',UNDATED:'no date',OTHER:'other files',SKIP:'unreadable'}, C={FILE:CY,DUPLICATE:VI,QUARANTINE:MA,CONFLICT:YE,UNDATED:YE,OTHER:DI,SKIP:MA}, l=shCache.actions.filter(q=>N[q[0]]), p=pool(), all=l.reduce((s,q)=>s+q[1],0)||1, bw=(w-10*u)/l.length, Y1=h*.68, H=h*.12; floor(h*.72,.2);
+        const bin=()=>{ let r=rnd(all); for(let i=0;i<l.length;i++){ r-=l[i][1]; if(r<=0) return i; } return 0; };
+        swarm(m,'f',26,first=>({t:first?rnd():-rnd(.15),b:bin(),v:rnd(.3,.2),f:p[Math.floor(rnd(p.length))]||none,r:rnd(1,-1)}),q=>{ q.t+=q.v*c.dt; if(q.t<0) return true; const X1=5*u+bw*(q.b+.5), k=clamp((q.t-.35)/.65), X=w/2+(X1-w/2)*ease(k), Y=h*.12+(Y1+H*.4-h*.12)*q.t**1.5, z=2.1*u; x.save(); x.translate(X,Y); x.rotate(q.r*q.t*2); x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,1,false); x.restore(); return q.t<1; });
+        l.forEach(([k,n],i)=>{ const X=5*u+bw*i+bw*.1, W=bw*.8, col=C[k]; x.fillStyle='#0b0920'; x.fillRect(X,Y1,W,H); x.globalAlpha=.35; x.fillStyle=col; const f=H*(.08+.9*Math.sqrt(n/all)); x.fillRect(X,Y1+H-f,W,f); x.globalAlpha=1; glow(col,u*.16,()=>{ x.moveTo(X,Y1-1.5*u); x.lineTo(X,Y1+H); x.lineTo(X+W,Y1+H); x.lineTo(X+W,Y1-1.5*u); }); text(many(n*ease(c.t/3)),X+W/2,Y1+H*.62,Math.min(3.4,bw/u/6),WH,{a:'center',d:true,b:700,max:W*.9}); text(N[k].toUpperCase(),X+W/2,Y1+H+2.6*u,1.25,col,{a:'center',d:true,sp:.12,max:bw}); });
+        text(`${many(all)} files from ${DS.batches.length===25?'the drop folder':DS.batches.length+(DS.batches.length===1?' batch':' batches')}`,5*u,h*.2,1.7,TX);
+      },
+    };
+  },
+});
+
+/* ---- full screen, buttons, start -------------------------------------- */
+const canFull=!!(document.fullscreenEnabled&&document.documentElement.requestFullscreen);
+function fullScreen(){ (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{}); }
+$('fsb').hidden=$('fskey').hidden=!canFull;
+$('fsb').onclick=()=>{ fullScreen(); $('fsb').blur(); };
+$('savb').onclick=()=>{ $('savb').blur(); SAVER.start(true); };
+$('savt').onclick=()=>{ const v=[0,5,10,30]; setView('saver',v[(v.indexOf(SET.saver)+1)%v.length]); };
+$('mot').onclick=()=>setView('motion',!SET.motion);
+document.addEventListener('fullscreenchange',()=>{ $('fsb').textContent=document.fullscreenElement?'\u26f6 exit full screen':'\u26f6 full screen'; });
+addEventListener('keydown',e=>{
+  if(e.repeat||e.metaKey||e.ctrlKey||e.altKey) return;
+  if(canFull&&e.key.toLowerCase()==='f') fullScreen();
+  if(e.key==='Escape'&&view.kind!=='home') home();
+});
+paintSet();
+/* Chrome on Windows can end up with its window reaching behind the taskbar.
+   The page then keeps that much room free at its lower edge. */
+if(/^Win/.test(navigator.platform)){
+  const clear=()=>{
+    const s=screen, over=screenY+outerHeight-((s.availTop||0)+s.availHeight), bar=s.height-s.availHeight;
+    const toolbar=outerHeight-innerHeight*(outerWidth/innerWidth)>30;
+    const px=toolbar&&!document.fullscreenElement&&bar>=20&&over>=20&&over<=bar+20?Math.min(over,bar)*innerWidth/outerWidth:0;
+    document.documentElement.style.setProperty('--under',px.toFixed(1)+'px');
+  };
+  addEventListener('resize',clear); setInterval(clear,1500); clear();
+}
+/* netrunner on the same NAS: link back to it when it answers. */
+{ const u=`http://${location.hostname}:8078/`;
+  fetch(u+'manifest.json',{mode:'no-cors'}).then(()=>{ $('back').href=u; $('back').hidden=false; }).catch(()=>{}); }
+
+home().catch(setLost);
 setInterval(jobTick,1000);
-setInterval(()=>{if(view.kind==='home'&&!document.getElementById('jobtxt'))home()},7000);
+setInterval(()=>{ if(view.kind==='home'&&!SAVER.on()) home().catch(()=>{}); },7000);
 </script>
 """
 
@@ -1858,6 +2048,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        own = store.reader()
+        try:
+            self._get(own)
+        finally:
+            own.db.close()
+
+    def _get(self, store):
         u = urlparse(self.path)
         if u.path == '/':
             return self._send(200, PAGE, 'text/html; charset=utf-8')
@@ -1875,6 +2072,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/api/archive-stats':
             stats = store.archive_stats()
             return self._send(200, json.dumps(stats))
+        if u.path == '/api/shape':
+            return self._send(200, json.dumps(store.shape()))
         if u.path == '/api/firmware':
             want = parse_qs(u.query).get('check')
             info = {'version': VERSION, 'base': UPDATE_BASE,

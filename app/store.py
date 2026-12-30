@@ -18,8 +18,11 @@ authoritative for exact duplicates; the identity tuple catches the same
 frame stored in a different container.
 """
 
+import copy
 import os
+import random
 import sqlite3
+import threading
 import time
 
 SCHEMA = """
@@ -111,6 +114,9 @@ class Store(object):
         self.db.executescript(SCHEMA)
         self.db.commit()
         self.fresh = first
+        self.path = path
+        self._shape = {'at': 0.0, 'v': None}
+        self._shape_lock = threading.Lock()
 
     # -------------------------------------------------- baseline manifest
 
@@ -225,6 +231,68 @@ class Store(object):
             'formats': formats,
             'models': models,
             'samples': samples
+        }
+
+    def reader(self):
+        """The same store on a connection of its own, for answering one web
+        request. Several threads reading through the one connection get in
+        each other's way: a count came back empty and the request failed."""
+        r = copy.copy(self)
+        r.db = sqlite3.connect(self.path, timeout=30.0)
+        r.db.row_factory = sqlite3.Row
+        return r
+
+    def shape(self, age=600):
+        """What the archive looks like as a whole, for the screen saver: when
+        the photos were taken, with what, where they are. Reads the full
+        table several times, so it is kept for ten minutes and runs on its
+        own connection, out of the way of a scan that is writing."""
+        with self._shape_lock:
+            c = self._shape
+            if not c['v'] or time.time() - c['at'] >= age:
+                db = sqlite3.connect(self.path, timeout=30.0)
+                try:
+                    c['v'] = self._read_shape(db)
+                    c['at'] = time.time()
+                finally:
+                    db.close()
+            return c['v']
+
+    @staticmethod
+    def _read_shape(db):
+        rows = lambda q, *a: [list(r) for r in db.execute(q, a)]  # noqa: E731
+        dated = ("dt GLOB '[12][0-9][0-9][0-9]:[01][0-9]:[0-3][0-9]"
+                 " [0-2][0-9]:*'")
+        top = db.execute('SELECT MAX(id) FROM files').fetchone()[0] or 0
+        ids = [random.randint(1, top) for _ in range(400)] if top else []
+        samples = rows(
+            'SELECT path,size,fmt,model,dt FROM files WHERE id IN (%s) AND %s'
+            " AND model <> '' LIMIT 40" % (','.join('?' * len(ids)), dated),
+            *ids) if ids else []
+        random.shuffle(samples)
+        return {
+            'at': int(time.time()),
+            'files': db.execute('SELECT COUNT(*) FROM files').fetchone()[0],
+            'months': rows('SELECT substr(dt,1,7), COUNT(*) FROM files'
+                           ' WHERE %s GROUP BY 1 ORDER BY 1' % dated),
+            'hours': rows('SELECT CAST(substr(dt,12,2) AS INTEGER), COUNT(*)'
+                          ' FROM files WHERE %s GROUP BY 1' % dated),
+            'models': rows(
+                'SELECT model, COUNT(*), MIN(substr(dt,1,4)),'
+                ' MAX(substr(dt,1,4)) FROM files WHERE model <> \'\''
+                ' AND %s GROUP BY model ORDER BY 2 DESC LIMIT 10' % dated),
+            'verdicts': rows('SELECT verdict, COUNT(*) FROM files'
+                             ' GROUP BY verdict ORDER BY 2 DESC'),
+            'folders': rows(
+                "SELECT CASE WHEN instr(path,'/') THEN"
+                " substr(path,1,instr(path,'/')-1) ELSE '(top)' END,"
+                ' COUNT(*), SUM(size) FROM files GROUP BY 1'
+                ' ORDER BY 2 DESC LIMIT 12'),
+            'actions': rows('SELECT action, COUNT(*) FROM items'
+                            ' WHERE action IS NOT NULL GROUP BY action'
+                            ' ORDER BY 2 DESC'),
+            'samples': [dict(zip(('path', 'size', 'fmt', 'model', 'dt'), r))
+                        for r in samples],
         }
 
     # -------------------------------------------------------- batches
