@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.7.2] - 2026-12-30
+
+### Changed
+
+* Real photos instead of drawn ones. The archive scene of the screen saver shows random photos of the current year (in early January, until the new year has a dozen, the year before). Sample frames, the sorting scene and the Sample Frames panel show random photos from 2023 on. The screen saver picks new ones every hour.
+* They are JPEG and raw files; HEIC can't be shown in most browsers. The app reads the small preview inside a file, or the whole JPEG if it has none, and never writes to it. Until a photo is loaded, and if there is none to show, the drawn picture stays.
+
+### Added
+
+* `/api/photos` and `/api/photo/<number>`: that random pick, and one small picture without its place and serial number. Anyone who can open this page can see them.
+
 ## \[1.7.1] - 2026-12-30
 
 ### Changed

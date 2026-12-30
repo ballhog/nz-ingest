@@ -59,7 +59,7 @@ PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.7.1'
+VERSION = '1.7.2'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -84,6 +84,9 @@ EXCLUDE = set(x for x in os.environ.get(
 
 DAMAGED = ('ZERO', 'TRUNCATED', 'HEADER_BAD', 'NO_MOOV')
 MEDIA_FMTS = ('tiff', 'jpeg', 'png', 'bmff')
+
+# Pictures shown on the page are taken from this year on.
+SAMPLE_FROM = 2023
 
 PARK = {
     'QUARANTINE': '_quarantine',
@@ -527,6 +530,28 @@ def rel_to_archive(p):
     return os.path.relpath(p, a) if p.startswith(a + os.sep) else p
 
 
+def archive_file(rel):
+    """Full path of a file in the manifest, or None if it is gone or if it
+    is not (or no longer) inside the archive."""
+    root = os.path.realpath(ARCHIVE)
+    p = os.path.realpath(os.path.join(root, rel or ''))
+    return p if p.startswith(root + os.sep) and os.path.isfile(p) else None
+
+
+def sample_photos(store, first, last, n):
+    """Up to n random photos from those years that are still where the last
+    scan saw them. A time is used once, so the raw and the jpeg of one shot
+    don't both show up."""
+    out, seen = [], set()
+    for r in store.photos_between(first, last):
+        if r['dt'] not in seen and archive_file(r['path']):
+            seen.add(r['dt'])
+            out.append(dict(r))
+            if len(out) >= n:
+                break
+    return out
+
+
 def date_dir(dt):
     """'2021:07:03 14:22:31' -> '2021/07/03'. Empty if unusable."""
     if not dt or len(dt) < 10:
@@ -954,7 +979,8 @@ button:disabled{opacity:.4;cursor:default}
 .exif{position:relative;flex:1;min-height:132px;overflow:hidden}
 .exif-card{position:absolute;inset:0;opacity:0;transition:opacity .5s;display:flex;gap:14px;align-items:center}
 .exif-card.on{opacity:1}
-.exif-card svg{flex:0 0 36%;max-width:190px;border:3px solid #e9ebff}
+.shot{position:relative;flex:0 0 36%;max-width:190px;border:3px solid #e9ebff}.shot svg{display:block;width:100%}
+.shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .exif-card .grow{flex:1}
 .exif-card .p{color:var(--cyan);font-size:12px;line-height:1.4;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
@@ -1390,7 +1416,7 @@ async function home(){
   const h=`<div class=grid>
     <div class=col>${panel('01','Archive','保管庫',asCache?asHtml(asCache,d):'<div class=d>No numbers yet.</div>',{cls:'grow',grow:true,r:E(d.archive)})}</div>
     <div class=col>${scan}${drop}${batches}</div>
-    <div class=col>${need}${panel('06','Sample frames','標本',exHtml(asCache),{r:'drawn, not the real photo'})}
+    <div class=col>${need}${panel('06','Sample frames','標本',exHtml(asCache),{r:'since 2023'})}
       ${panel('07','Firmware','更新',`<div id=fwrack>${fwCache?fwHtml(fwCache):'<div class=d>Version '+E(j.version||'')+'</div>'}</div>`,{cls:'grow',grow:true})}</div>
   </div>`;
   const at={}; document.querySelectorAll('.body[data-k]').forEach(e=>at[e.dataset.k]=e.scrollTop);
@@ -1524,11 +1550,11 @@ function asHtml(a,d){
 }
 function exHtml(a){
   const s=(a&&a.samples)||[];
-  return `<div class=exif id=exif>${s.map((x,i)=>`<div class="exif-card${i?'':' on'}">${frameSvg(x)}<div class=grow>
+  return `<div class=exif id=exif>${s.map((x,i)=>`<div class="exif-card${i?'':' on'}"><div class=shot>${frameSvg(x)}${x.id?`<img src="/api/photo/${+x.id}" alt="" onerror="this.remove()">`:''}</div><div class=grow>
     <div class=p>${E(x.path)}</div>
     <dl><dt>camera</dt><dd>${E(x.model||'\u2014')}</dd><dt>taken</dt><dd>${E(fmtDT(x.dt))}</dd>
     <dt>size</dt><dd>${fmtBytes(x.size)}${x.fmt?' &middot; '+E(x.fmt):''}</dd></dl></div></div>`).join('')
-    ||`<div class=d>No dated frames with a camera yet. Run a scan to fill the manifest.</div>`}
+    ||`<div class=d>No photos from 2023 or later found. Run a scan to fill the manifest.</div>`}
     ${s.length>1?`<div class=exif-dots>${s.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}</div>`;
 }
 
@@ -1868,7 +1894,38 @@ async function loadShape(){
   shAt=Date.now(); try{ const r=await fetch('/api/shape'); if(r.ok) shCache=await r.json(); }catch(e){}
 }
 setTimeout(loadShape,4000);
-setInterval(()=>{ if(SAVER.on()||Date.now()-shAt>3600000) loadShape(); },60000);
+/* Real photos, as small canvases: PH of this year for the archive scene, SF
+   since 2023 with their facts for the others. Loaded one after the other once
+   the saver runs, renewed every hour, and only the preview inside each file
+   is read. What can't be shown is passed over. */
+let PH=[], SF=[], phAt=0, phBusy=false;
+async function loadPhotos(){
+  if(phBusy||Date.now()-phAt<3600000) return;
+  phBusy=true; phAt=Date.now(); let whole=false;
+  const get=async(l,n,side,each)=>{
+    const got=[];
+    for(const q of l){
+      if(got.length>=n) break;
+      if(!SAVER.on()) throw 0;
+      const im=new Image(); im.src='/api/photo/'+q.id;
+      try{ await im.decode(); }catch(e){ continue; }
+      const k=Math.min(1,side/Math.max(im.naturalWidth,im.naturalHeight)), cv=document.createElement('canvas');
+      cv.width=Math.max(1,im.naturalWidth*k); cv.height=Math.max(1,im.naturalHeight*k);
+      const g=cv.getContext('2d'); g.imageSmoothingQuality='high'; g.drawImage(im,0,0,cv.width,cv.height);
+      got.push({...q,cv}); if(each) each(got);
+    }
+    return got;
+  };
+  try{
+    const l=await api('/api/photos'), first=!PH.length;
+    const a=await get(l.year,36,480,g=>{ if(first) PH=g; }); if(a.length) PH=a;
+    const b=await get(l.recent,24,1000); if(b.length) SF=b;
+    whole=true;
+  }catch(e){}
+  if(!whole) phAt=Date.now()-3590000;            // cut short: again in ten seconds, if the saver runs
+  phBusy=false;
+}
+setInterval(()=>{ if(SAVER.on()) loadPhotos(); },1000);
 const SAVER=Saver({
   ready:()=>DS&&JS, motion:()=>SET.motion, minutes:()=>SET.saver,
   after:()=>{ if(view.kind==='home') home().catch(()=>{}); },
@@ -1876,14 +1933,15 @@ const SAVER=Saver({
     level:!JS.running&&((DS.batches||[]).some(b=>b.state==='review')||DS.waiting)?'warn':'ok',lost:lastOk&&Date.now()-lastOk>15000,gone:"nz-ingest doesn't answer"}),
   plan(){
     const s=shCache||{}, v=k=>(s[k]||[]).length, a=asCache||{};
-    return [[JS.running,'scan','02','LIVE SCAN'],[DS.manifest,'archive','01','ARCHIVE'],[v('months')>1,'years','08','EVERY YEAR'],[v('samples')||(a.samples||[]).length,'frames','06','SAMPLE FRAMES'],
+    return [[JS.running,'scan','02','LIVE SCAN'],[DS.manifest,'archive','01','ARCHIVE'],[v('months')>1,'years','08','EVERY YEAR'],[SF.length||(a.samples||[]).length,'frames','06','SAMPLE FRAMES'],
       [v('models'),'cameras','09','CAMERAS'],[v('hours')>1,'clock','10','AROUND THE CLOCK'],[v('verdicts'),'check','05','INTEGRITY'],[v('folders')>1,'folders','11','WHERE IT LIVES'],[v('actions'),'sort','04','SORTED SO FAR']]
       .filter(q=>q[0]).map(([,id,n,title])=>({id,n,title}));
   },
   scenes({SECS,CY,MA,YE,VI,WH,TX,DI,FA,T,x,rnd,clamp,ease,noise,many,text,typed,glow,arcs,ring,dot,graph,stars,floor,swarm,facts}){
     const size=fmtBytes, code=hashOf, HUES=[CY,VI,YE,MA,'#ff9f1c','#5cff9d'];
-    /** A frame as a picture: sky and sun of its hour, hills from its name. */
+    /** A frame as a picture: the photo itself, or until it is loaded a sky and sun of its hour and hills from its name. */
     const scape=(X,Y,W,H,f,o=1,rich=true)=>{
+      if(f.cv){ const a=f.cv, k=Math.max(W/a.width,H/a.height), sw=W/k, sh=H/k; x.globalAlpha=o; x.drawImage(a,(a.width-sw)/2,(a.height-sh)/2,sw,sh,X,Y,W,H); x.globalAlpha=1; return; }
       const s=skyOf(f.dt), n=code(f.path);
       x.save(); x.globalAlpha=o; x.beginPath(); x.rect(X,Y,W,H); x.clip();
       const g=x.createLinearGradient(0,Y,0,Y+H); g.addColorStop(0,s.top); g.addColorStop(.75,s.low); x.fillStyle=g; x.fillRect(X,Y,W,H);
@@ -1892,8 +1950,10 @@ const SAVER=Saver({
       for(let k=0;k<3;k++){ x.fillStyle=['#1d2f55','#142040','#0a1026'][k]; x.beginPath(); x.moveTo(X,Y+H); const m=rich?28:8; for(let i=0;i<=m;i++) x.lineTo(X+W*i/m,Y+H*hill(n,k,i/m)); x.lineTo(X+W,Y+H); x.fill(); }
       x.restore(); x.globalAlpha=1;
     };
-    const pool=()=>{ const s=shCache&&shCache.samples||[]; return s.length?s:asCache&&asCache.samples||[]; };
+    const pool=()=>SF.length?SF:asCache&&asCache.samples||[];
     const none={path:'x',dt:''};
+    /** A real photo in its white frame, all of them about the same area. */
+    const print=(X,Y,z,q,o)=>{ const r=Math.sqrt(q.width/q.height/1.5), W=z*2*r, H=W*q.height/q.width, b=z*.08; x.globalAlpha=o; x.fillStyle='#e9ebff'; x.fillRect(X-W/2-b,Y-H/2-b,W+2*b,H+2*b); x.drawImage(q,X-W/2,Y-H/2,W,H); x.globalAlpha=1; };
     return {
       scan(m,{w,h,u,c}){                                     // flying along the read head
         const j=JS, v=j.rate||0; stars(m,.06+Math.min(.5,v/900));
@@ -1908,12 +1968,16 @@ const SAVER=Saver({
         const a=asCache||{formats:{},file_count:DS.manifest}, p=pool(), px=w/2, py=h*.5, R=15*u, f=Object.entries(a.formats||{}).sort((q,r)=>r[1]-q[1]), all=f.reduce((s,q)=>s+q[1],0)||1;
         swarm(m,'p',44,first=>({a:rnd(T),d:first?rnd(5,1.2):rnd(5,3.8),v:rnd(.42,.18),s:rnd(3.4,1.8),r:rnd(.5,-.5),f:p[Math.floor(rnd(p.length))]||none}),q=>{
           q.d-=q.v*c.dt*(.5+2/q.d); q.a+=c.dt*.5/q.d; const X=px+Math.cos(q.a)*R*q.d, Y=py+Math.sin(q.a)*R*q.d*.8, z=q.s*u*clamp(q.d/3,.15,1.25), o=clamp((q.d-1)*1.6,0,1);
-          x.save(); x.translate(X,Y); x.rotate(q.r+c.t*.12*Math.sign(q.r)); x.globalAlpha=o; x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,o,false); x.restore(); return q.d>1;
+          x.save(); x.translate(X,Y); x.rotate(q.r+c.t*.12*Math.sign(q.r));
+          if(!q.im&&PH.length) q.im=PH[(m.k=(m.k||0)+1)%PH.length].cv;
+          if(q.im) print(0,0,z*1.3,q.im,o); else { x.globalAlpha=o; x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,o,false); }
+          x.restore(); return q.d>1;
         });
         const hole=x.createRadialGradient(px,py,R*.5,px,py,R*1.25); hole.addColorStop(0,'#05040a'); hole.addColorStop(.75,'rgba(5,4,10,.95)'); hole.addColorStop(1,'rgba(5,4,10,0)'); x.fillStyle=hole; x.beginPath(); x.arc(px,py,R*1.25,0,T); x.fill();
         let g=c.t*.1; f.forEach(([k,q])=>{ const z=q/all*T*ease(c.t/2); arcs(px,py,R,g+.02,g+Math.max(.03,z-.02),u*1.1,colOf(k)); g+=z; });
         for(let k=0;k<60;k++) ring(px,py,R*.86,k*T/60-c.t*.2,k*T/60-c.t*.2+.03,u*.8,k%5?FA:CY);
         text(many(a.file_count*ease(c.t/4)),px,py+1.2*u,5,WH,{a:'center',d:true,b:700,max:R*1.5}); text('FILES IN THE ARCHIVE',px,py+4.4*u,1.2,DI,{a:'center',sp:.25}); if(a.total_size) text(size(a.total_size),px,py-5*u,2,CY,{a:'center'});
+        [[0,11*u],[h,h-9*u]].forEach(([p0,p1])=>{ const e=x.createLinearGradient(0,p0,0,p1); e.addColorStop(0,'rgba(5,4,10,.9)'); e.addColorStop(.6,'rgba(5,4,10,.72)'); e.addColorStop(1,'rgba(5,4,10,0)'); x.fillStyle=e; x.fillRect(0,Math.min(p0,p1),w,Math.abs(p1-p0)); });   // the title stays readable over the photos
         x.globalAlpha=.72; x.fillStyle='#05040a'; x.fillRect(3*u,h*.2,21*u,Math.min(h*.46,24*u)); x.fillRect(w-29*u,h*.2,27*u,(f.length*3+3)*u); x.globalAlpha=1;
         facts([['With hashes',many(DS.hashed)],['Need a look',many(DS.damaged),DS.damaged?MA:WH],['Drop folder',DS.waiting?`${many(DS.waiting)} waiting`:'empty',DS.waiting?YE:WH],['Mode',DS.readonly?'read-only':'filing']],5*u,h*.26,{gap:5});
         f.forEach(([k,q],i)=>text(typed(`${nameOf(k)}  ${many(q)}`,c.t-.5-i*.3),w-5*u,h*.26+i*3*u,1.7,colOf(k),{a:'right',b:800}));
@@ -1941,7 +2005,7 @@ const SAVER=Saver({
         const p=pool(), each=6, i=Math.floor(c.t/each), f=p[i%p.length], t=c.t%each;
         [[.2,-1,.8],[.8,1,.8]].forEach(([cy,dir,o],r)=>{ const H=9.5*u, W=H*1.5, gap=1.2*u, Y=h*(r?.82:.235)-H/2, off=c.t*3.2*u*dir, n=Math.ceil(w/(W+gap))+2, first=Math.floor(-off/(W+gap))-1; x.globalAlpha=.9; x.fillStyle='#0e0b1f'; x.fillRect(0,Y-1.7*u,w,H+3.4*u); x.globalAlpha=1;
           for(let k=first;k<first+n;k++){ const X=k*(W+gap)+off, q=p[((k*(r?3:1)+r*5)%p.length+p.length)%p.length]; scape(X,Y,W,H,q,o*.75,false); for(let s=0;s<6;s++){ x.fillStyle='#3a3563'; x.fillRect(X+W*(s+.3)/6,Y-1.25*u,W/14,.8*u); x.fillRect(X+W*(s+.3)/6,Y+H+.45*u,W/14,.8*u); } } });
-        const H=Math.min(h*.36,24*u), W=H*1.5, X=w/2-W*.98, Y=h*.525-H/2, k=ease(t/.8); x.fillStyle='#05040a'; x.fillRect(X-u,Y-u,W*2+16*u>w?w:W*1.96+2*u,H+2*u);
+        const H=Math.min(h*.36,24*u), F=H*1.5, W=f.cv?Math.min(F,H*f.cv.width/f.cv.height):F, X=w/2-F*.98+F-W, Y=h*.525-H/2, k=ease(t/.8); x.fillStyle='#05040a'; x.fillRect(X-u,Y-u,F*2+16*u>w?w:F*.96+W+2*u,H+2*u);
         x.save(); x.beginPath(); x.rect(X,Y+H*(1-k)/2,W,H*k); x.clip(); scape(X,Y,W,H,f); x.restore(); glow(WH,u*.15,()=>x.rect(X,Y,W,H),.8);
         const sweep=clamp(t/1.6); if(sweep<1){ x.fillStyle=CY; x.globalAlpha=.7; x.fillRect(X,Y+H*sweep,W,u*.25); x.globalAlpha=1; }
         const tx=X+W+3*u, d=fmtDT(f.dt).split(' '), mw=w-tx-3*u; text(typed(d[0],t-.3),tx,Y+4*u,3.4,WH,{d:true,b:700,max:mw}); text(typed(d[1]||'',t-.6),tx,Y+6.8*u,1.9,YE,{b:800});
@@ -1994,7 +2058,7 @@ const SAVER=Saver({
       sort(m,{w,h,u,c}){                                     // frames come down the chute and drop into the bin they were sorted to
         const N={FILE:'filed',DUPLICATE:'duplicates',QUARANTINE:'damaged',CONFLICT:'conflicts',UNDATED:'no date',OTHER:'other files',SKIP:'unreadable'}, C={FILE:CY,DUPLICATE:VI,QUARANTINE:MA,CONFLICT:YE,UNDATED:YE,OTHER:DI,SKIP:MA}, l=shCache.actions.filter(q=>N[q[0]]), p=pool(), all=l.reduce((s,q)=>s+q[1],0)||1, bw=(w-10*u)/l.length, Y1=h*.68, H=h*.12; floor(h*.72,.2);
         const bin=()=>{ let r=rnd(all); for(let i=0;i<l.length;i++){ r-=l[i][1]; if(r<=0) return i; } return 0; };
-        swarm(m,'f',26,first=>({t:first?rnd():-rnd(.15),b:bin(),v:rnd(.3,.2),f:p[Math.floor(rnd(p.length))]||none,r:rnd(1,-1)}),q=>{ q.t+=q.v*c.dt; if(q.t<0) return true; const X1=5*u+bw*(q.b+.5), k=clamp((q.t-.35)/.65), X=w/2+(X1-w/2)*ease(k), Y=h*.12+(Y1+H*.4-h*.12)*q.t**1.5, z=2.1*u; x.save(); x.translate(X,Y); x.rotate(q.r*q.t*2); x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,1,false); x.restore(); return q.t<1; });
+        swarm(m,'f',26,first=>({t:first?rnd():-rnd(.15),b:bin(),v:rnd(.3,.2),f:p[Math.floor(rnd(p.length))]||none,r:rnd(1,-1)}),q=>{ q.t+=q.v*c.dt; if(!q.f.cv&&SF.length) q.f=SF[Math.floor(rnd(SF.length))]; if(q.t<0) return true; const X1=5*u+bw*(q.b+.5), k=clamp((q.t-.35)/.65), X=w/2+(X1-w/2)*ease(k), Y=h*.12+(Y1+H*.4-h*.12)*q.t**1.5, z=2.1*u; x.save(); x.translate(X,Y); x.rotate(q.r*q.t*2); x.fillStyle='#e9ebff'; x.fillRect(-z*1.08,-z*.75,z*2.16,z*1.5); scape(-z,-z*.67,z*2,z*1.34,q.f,1,false); x.restore(); return q.t<1; });
         l.forEach(([k,n],i)=>{ const X=5*u+bw*i+bw*.1, W=bw*.8, col=C[k]; x.fillStyle='#0b0920'; x.fillRect(X,Y1,W,H); x.globalAlpha=.35; x.fillStyle=col; const f=H*(.08+.9*Math.sqrt(n/all)); x.fillRect(X,Y1+H-f,W,f); x.globalAlpha=1; glow(col,u*.16,()=>{ x.moveTo(X,Y1-1.5*u); x.lineTo(X,Y1+H); x.lineTo(X+W,Y1+H); x.lineTo(X+W,Y1-1.5*u); }); text(many(n*ease(c.t/3)),X+W/2,Y1+H*.62,Math.min(3.4,bw/u/6),WH,{a:'center',d:true,b:700,max:W*.9}); text(N[k].toUpperCase(),X+W/2,Y1+H+2.6*u,1.25,col,{a:'center',d:true,sp:.12,max:bw}); });
         text(`${many(all)} files from ${DS.batches.length===25?'the drop folder':DS.batches.length+(DS.batches.length===1?' batch':' batches')}`,5*u,h*.2,1.7,TX);
       },
@@ -2044,11 +2108,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype='application/json'):
+    def _send(self, code, body, ctype='application/json', keep=0):
         raw = body.encode() if isinstance(body, str) else body
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(raw)))
+        if keep:
+            self.send_header('Cache-Control', 'private, max-age=%d' % keep)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -2076,9 +2142,31 @@ class Handler(BaseHTTPRequestHandler):
             }))
         if u.path == '/api/archive-stats':
             stats = store.archive_stats()
+            stats['samples'] = sample_photos(
+                store, SAMPLE_FROM, time.localtime().tm_year, 12)
             return self._send(200, json.dumps(stats))
         if u.path == '/api/shape':
             return self._send(200, json.dumps(store.shape()))
+        if u.path == '/api/photos':
+            # For the screen saver. Early in January the new year has next to
+            # nothing yet; then the year before stands in for it.
+            y = time.localtime().tm_year
+            this = sample_photos(store, y, y, 48)
+            if len(this) < 12:
+                this = sample_photos(store, y - 1, y - 1, 48) or this
+            return self._send(200, json.dumps({
+                'year': this,
+                'recent': sample_photos(store, SAMPLE_FROM, y, 36)}))
+        if u.path.startswith('/api/photo/'):
+            # By number, never by path: only files in the manifest can be
+            # asked for.
+            n = u.path.rsplit('/', 1)[1]
+            p = archive_file(store.path_of(int(n))) if n.isdecimal() and \
+                len(n) < 16 else None
+            pic = mediacheck.preview(p) if p else None
+            if not pic:
+                return self._send(404, '{"error":"no picture"}')
+            return self._send(200, pic, 'image/jpeg', 3600)
         if u.path == '/api/firmware':
             want = parse_qs(u.query).get('check')
             info = {'version': VERSION, 'base': UPDATE_BASE,

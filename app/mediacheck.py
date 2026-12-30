@@ -352,6 +352,176 @@ def detect(f, size, ext):
     return None
 
 
+# ---------------------------------------------------------------- previews
+#
+# Cameras put small JPEGs inside their files. Cutting one of those out is how
+# a photo gets on the page: the standard library cannot decode a picture, and
+# a 60-megapixel original is far too much to send for something thumb-sized.
+# Files are only ever opened for reading.
+
+T_ORIENT = 274
+T_COMPRESSION = 259
+T_MPF_ENTRIES = 0xB002
+PREVIEW_MIN = 600            # long side that is plenty for the page
+PREVIEW_POOR = 320           # below this a JPEG is better sent whole
+PREVIEW_MAX_BYTES = 40 << 20
+
+
+def _segments(f, start, end):
+    """Yield (marker, position, length with marker) up to the picture data."""
+    pos = start + 2
+    while pos + 4 <= end:
+        f.seek(pos)
+        b = f.read(4)
+        if len(b) < 4 or b[0] != 0xFF:
+            return
+        if b[1] == 0xFF:                       # padding
+            pos += 1
+            continue
+        n = struct.unpack('>H', b[2:4])[0] + 2
+        if n < 4 or pos + n > end:
+            return
+        yield b[1], pos, n
+        if b[1] == 0xDA:
+            return
+        pos += n
+
+
+def _long_side(f, off, n):
+    """Long side of the JPEG at `off`, 0 if a browser could not show it."""
+    f.seek(off)
+    if f.read(3) != b'\xff\xd8\xff':
+        return 0
+    for marker, pos, _ in _segments(f, off, off + n):
+        if marker in (0xC0, 0xC1, 0xC2):
+            f.seek(pos + 4)
+            b = f.read(6)
+            if len(b) < 6 or b[0] != 8 or b[5] not in (1, 3):
+                return 0
+            return max(struct.unpack('>HH', b[1:5]))
+        if 0xC3 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return 0                           # lossless raw data and the like
+    return 0
+
+
+def _tiff_jpegs(f, size, base):
+    """(orientation, [(offset, length)]) of the JPEGs a TIFF structure holds."""
+    f.seek(base)
+    hdr = f.read(8)
+    e = {b'II': '<', b'MM': '>'}.get(hdr[:2])
+    if len(hdr) < 8 or not e:
+        return 1, []
+    orient, found, seen = 0, [], set()
+    queue = [struct.unpack(e + 'I', hdr[4:8])[0]]
+    while queue and len(seen) < MAX_IFDS:
+        off = queue.pop(0)
+        if not off or off in seen:
+            continue
+        seen.add(off)
+        try:
+            entries, nxt = _read_ifd(f, e, off, size, base)
+        except BadHeader:
+            continue
+        val = lambda t: (_tag_value(f, e, entries[t], size, base)     # noqa: E731
+                         if t in entries else None) or []
+        queue.append(nxt)
+        queue.extend(s for s in val(SUBIFDS) if isinstance(s, int))
+        orient = orient or (list(val(T_ORIENT)) or [0])[0]
+        pairs = [(513, 514)]
+        if list(val(T_COMPRESSION))[:1] in ([6], [7]):
+            pairs.append((273, 279))
+        for a, b in pairs:
+            o, n = val(a), val(b)
+            if len(o) == 1 and len(n) == 1 and o[0] and n[0]:
+                found.append((base + o[0], n[0]))
+    return orient or 1, found
+
+
+def _mpf_jpegs(f, size, base):
+    """Large thumbnails from the multi-picture index some cameras add."""
+    f.seek(base)
+    hdr = f.read(8)
+    e = {b'II': '<', b'MM': '>'}.get(hdr[:2])
+    if len(hdr) < 8 or not e:
+        return []
+    try:
+        entries, _ = _read_ifd(f, e, struct.unpack(e + 'I', hdr[4:8])[0],
+                               size, base)
+    except BadHeader:
+        return []
+    raw = (_tag_value(f, e, entries[T_MPF_ENTRIES], size, base)
+           if T_MPF_ENTRIES in entries else None) or b''
+    if not isinstance(raw, bytes):
+        return []
+    out = []
+    for i in range(0, len(raw) - 15, 16):
+        attr, n, off = struct.unpack(e + 'III', raw[i:i + 12])
+        # Only the "large thumbnail" types. A phone lists its brightness
+        # map here as well, which is a grey picture nobody wants to see.
+        if off and (attr & 0xFF0000) == 0x010000:
+            out.append((base + off, n))
+    return out
+
+
+def _cut_jpeg(f, off, n, orient):
+    """The JPEG at `off` as bytes, with its metadata (place, serial number)
+    left out and only which way is up put back in."""
+    head = b'\xff\xd8'
+    if 1 < orient < 9:
+        head += (b'\xff\xe1\x00\x22Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x01'
+                 + struct.pack('>HHIHH', T_ORIENT, 3, 1, orient, 0)
+                 + b'\x00\x00\x00\x00')
+    out, rest = [head], off + 2
+    for marker, pos, k in list(_segments(f, off, off + n)):
+        if marker in (0xE1, 0xED, 0xFE):       # Exif and XMP, IPTC, comment
+            rest = pos + k
+            continue
+        f.seek(pos)
+        if marker == 0xDA:
+            rest = pos
+            break
+        out.append(f.read(k))
+        rest = pos + k
+    f.seek(rest)
+    out.append(f.read(off + n - rest))
+    return b''.join(out)
+
+
+def preview(path):
+    """A small JPEG of a photo as bytes, or None if there is none to be had."""
+    try:
+        with open(path, 'rb') as f:
+            size = os.fstat(f.fileno()).st_size
+            fmt = detect(f, size, os.path.splitext(path)[1].lower())
+            orient, found = 1, []
+            if fmt == 'tiff':
+                orient, found = _tiff_jpegs(f, size, 0)
+            elif fmt == 'jpeg':
+                for marker, pos, n in list(_segments(f, 0, size)):
+                    f.seek(pos + 4)
+                    tag = f.read(6)
+                    if marker == 0xE1 and tag == b'Exif\x00\x00':
+                        orient, more = _tiff_jpegs(f, size, pos + 10)
+                        found += more
+                    elif marker == 0xE2 and tag[:4] == b'MPF\x00':
+                        found += _mpf_jpegs(f, size, pos + 8)
+            else:
+                return None
+            sized = sorted((_long_side(f, o, n), o, n) for o, n in found
+                           if 0 < n <= PREVIEW_MAX_BYTES and o + n <= size)
+            sized = [s for s in sized if s[0]]
+            best = next((s for s in sized if s[0] >= PREVIEW_MIN),
+                        sized[-1] if sized else (0, 0, 0))
+            if best[0] < PREVIEW_POOR:
+                if (fmt != 'jpeg' or size > PREVIEW_MAX_BYTES
+                        or not _long_side(f, 0, size)):
+                    return None
+                best = (0, 0, size)
+            return _cut_jpeg(f, best[1], best[2], orient)
+    except (OSError, struct.error, TypeError, ValueError):   # damaged file
+        return None
+
+
 def inspect(path, want_hash):
     row = {'verdict': 'ERROR', 'size': -1, 'expected': 0, 'mtime': '',
            'fmt': '', 'dt': '', 'model': '', 'serial': '', 'imgnum': '',

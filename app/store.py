@@ -20,7 +20,6 @@ frame stored in a different container.
 
 import copy
 import os
-import random
 import sqlite3
 import threading
 import time
@@ -195,9 +194,9 @@ class Store(object):
 
 
 
-    def archive_stats(self, limit=12):
-        """Total archive size, format distribution, camera models, and sample
-        EXIF data for the UI display."""
+    def archive_stats(self):
+        """Total archive size, format distribution and camera models for the
+        UI display."""
         # Total size
         total_size = self.db.execute(
             'SELECT COALESCE(SUM(size), 0) s FROM files WHERE verdict NOT IN ("ERROR")').fetchone()['s']
@@ -212,25 +211,11 @@ class Store(object):
         for r in self.db.execute('SELECT model, COUNT(*) c FROM files WHERE model IS NOT NULL GROUP BY model ORDER BY c DESC LIMIT 5'):
             models.append({'model': r['model'], 'count': r['c']})
 
-        # Sample EXIF data from recent files (for rotating display)
-        samples = []
-        for r in self.db.execute(
-            'SELECT path, size, fmt, model, dt FROM files WHERE model IS NOT NULL AND dt IS NOT NULL '
-            'ORDER BY added_at DESC LIMIT ?', (limit,)):
-            samples.append({
-                'path': r['path'],
-                'size': r['size'],
-                'fmt': r['fmt'],
-                'model': r['model'],
-                'dt': r['dt']
-            })
-
         return {
             'total_size': total_size,
             'file_count': self.file_count(),
             'formats': formats,
-            'models': models,
-            'samples': samples
+            'models': models
         }
 
     def reader(self):
@@ -258,18 +243,26 @@ class Store(object):
                     db.close()
             return c['v']
 
+    def photos_between(self, first, last, limit=2000):
+        """Random camera photos taken from year `first` to year `last`. No
+        camera name means a screenshot or a download: not a photo."""
+        return self.db.execute(
+            "SELECT id, path, size, fmt, model, dt FROM files"
+            " WHERE dt >= ? AND dt < ? AND model <> ''"
+            " AND fmt IN ('jpeg','tiff') AND verdict IN"
+            " ('OK','TRAILING','NO_EXTENT') ORDER BY random() LIMIT ?",
+            ('%04d:' % first, '%04d:' % (last + 1), limit)).fetchall()
+
+    def path_of(self, file_id):
+        r = self.db.execute('SELECT path FROM files WHERE id=?',
+                            (file_id,)).fetchone()
+        return r['path'] if r else None
+
     @staticmethod
     def _read_shape(db):
         rows = lambda q, *a: [list(r) for r in db.execute(q, a)]  # noqa: E731
         dated = ("dt GLOB '[12][0-9][0-9][0-9]:[01][0-9]:[0-3][0-9]"
                  " [0-2][0-9]:*'")
-        top = db.execute('SELECT MAX(id) FROM files').fetchone()[0] or 0
-        ids = [random.randint(1, top) for _ in range(400)] if top else []
-        samples = rows(
-            'SELECT path,size,fmt,model,dt FROM files WHERE id IN (%s) AND %s'
-            " AND model <> '' LIMIT 40" % (','.join('?' * len(ids)), dated),
-            *ids) if ids else []
-        random.shuffle(samples)
         return {
             'at': int(time.time()),
             'files': db.execute('SELECT COUNT(*) FROM files').fetchone()[0],
@@ -291,8 +284,6 @@ class Store(object):
             'actions': rows('SELECT action, COUNT(*) FROM items'
                             ' WHERE action IS NOT NULL GROUP BY action'
                             ' ORDER BY 2 DESC'),
-            'samples': [dict(zip(('path', 'size', 'fmt', 'model', 'dt'), r))
-                        for r in samples],
         }
 
     # -------------------------------------------------------- batches
