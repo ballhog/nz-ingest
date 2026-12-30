@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.7.1] - 2026-12-30
+
+### Changed
+
+* While Firmware checks for an update, the spinning eye fills its panel and sits in the middle of it.
+
 ## \[1.7.0] - 2026-12-30
 
 ### Changed

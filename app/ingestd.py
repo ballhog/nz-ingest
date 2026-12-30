@@ -59,7 +59,7 @@ PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.7.0'
+VERSION = '1.7.1'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -1008,6 +1008,10 @@ code{font-family:var(--mono);color:var(--cyan);overflow-wrap:anywhere}
 .alert{border-left:3px solid var(--mag)}
 .spin{flex:1;display:grid;place-items:center;text-align:center;min-height:0}
 .spin svg{width:min(200px,60%);max-height:220px}
+/* checking for an update: the eye takes all the room its panel has */
+.body:has(>#fwrack .imperial){position:relative;overflow:hidden}
+#fwrack .spin{position:absolute;inset:0}
+#fwrack .spin svg{position:absolute;inset:0;width:100%;height:100%;max-height:none}
 
 @media (max-width:1250px){.foot .keys{display:none}}
 @media (max-width:960px){
@@ -1016,6 +1020,7 @@ code{font-family:var(--mono);color:var(--cyan);overflow-wrap:anywhere}
   .panel,.panel.grow,.panel.fit{flex:none}.panel .body{overflow:visible}
   .panel.scan{order:-3}.panel.drop{order:-2}.panel.batches{order:-1}
   .panel.batches .body{max-height:420px;overflow:auto}
+  #fwrack .spin,#fwrack .spin svg{position:static}#fwrack .spin svg{height:auto;max-height:80vh}
   .vp{flex:none;height:150px}.exif{flex:none;height:150px}
   .strip{flex-wrap:wrap;gap:2px 12px;padding-bottom:3px;padding-top:calc(3px + var(--st))}
   .strip span{white-space:normal}.strip em{display:none}
