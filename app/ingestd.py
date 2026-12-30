@@ -39,6 +39,7 @@ CLI
 """
 
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -55,11 +56,14 @@ from store import Store, ident_of                            # noqa: E402
 DROP = os.environ.get('NZ_DROP', '/drop')
 ARCHIVE = os.environ.get('NZ_ARCHIVE', '/archive')
 DB = os.environ.get('NZ_DB', '/data/ingest.db')
+# A folder in the archive that is a second drop folder: whatever is put there
+# gets sorted into the archive around it. Only used when it exists.
+INCOMING = os.environ.get('NZ_INCOMING', '_Incoming').strip('/')
 PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.7.2'
+VERSION = '1.8.0'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -82,7 +86,17 @@ EXCLUDE = set(x for x in os.environ.get(
     'Documents,Favorites,photos,_audit,_ingest,_quarantine,_duplicates,_conflicts,_undated,'
     '.ix-apps,ix-applications').split(',') if x)
 
-DAMAGED = ('ZERO', 'TRUNCATED', 'HEADER_BAD', 'NO_MOOV')
+if INCOMING:
+    EXCLUDE.add(INCOMING)
+
+# What an app keeps as one thing. Taking such a folder apart would destroy
+# it, so in a drop folder it is left where it is.
+BUNDLES = ('.photoslibrary', '.aplibrary', '.photolibrary', '.migratedphotolibrary',
+           '.lrlibrary', '.lrdata', '.lrcat-data', '.cocatalog', '.cosessiondb',
+           '.fcpbundle', '.imovielibrary', '.tvlibrary', '.musiclibrary', '.app',
+           '.bundle', '.sparsebundle', '.logicx', '.band', '.backupdb')
+
+DAMAGED = ('ZERO', 'TRUNCATED', 'HEADER_BAD', 'NO_MOOV', 'SUSPECT')
 MEDIA_FMTS = ('tiff', 'jpeg', 'png', 'bmff')
 
 # Pictures shown on the page are taken from this year on.
@@ -102,7 +116,8 @@ ACTION_HELP = {
     'DUPLICATE': 'Byte-identical to a file already in the archive. Parked.',
     'CONFLICT': 'Same camera frame as an existing file but different bytes. '
                 'One of them may be damaged or edited — needs your eyes.',
-    'UNDATED': 'No capture date in the metadata, so it cannot be sorted. Parked.',
+    'UNDATED': 'No capture date in the metadata, or one that cannot be right, '
+               'so it cannot be sorted. Parked.',
     'OTHER': 'Not a media format this tool checks, and no media file to '
              'accompany. Parked.',
     'SKIP': 'Could not be read at all — usually permissions. Nothing done.',
@@ -249,11 +264,21 @@ def run_baseline(root, want_hash=False, resume=True):
         paths = walk_files(root)
         JOB['total'] = len(paths)
 
-        known = {}
-        if resume:
-            JOB['phase'] = 'reading manifest'
-            for r in store.db.execute('SELECT path, size, mtime FROM files'):
-                known[r['path']] = (r['size'], str(r['mtime']))
+        JOB['phase'] = 'reading manifest'
+        known = {r['path']: (r['size'], str(r['mtime'])) for r in
+                 store.db.execute('SELECT path, size, mtime FROM files')}
+        whole = os.path.abspath(root) == os.path.abspath(ARCHIVE)
+        gone, moved = [], {}
+        if whole:
+            JOB['phase'] = 'looking for moved files'
+            here = {rel_to_archive(p) for p in paths}
+            gone = [k for k in known if k not in here and not still_there(k)]
+            for k in gone if resume else []:
+                moved.setdefault((os.path.basename(k),) + known[k],
+                                 []).append(k)
+        carried = 0
+        if not resume:
+            known = {}
 
         JOB['phase'] = 'inspecting'
         t0 = time.time()
@@ -275,6 +300,23 @@ def run_baseline(root, want_hash=False, resume=True):
                         continue
                 except OSError:
                     pass
+            elif moved:
+                # Same name, size and time as one file that is gone from
+                # where it was: that file, so nothing has to be read again.
+                try:
+                    st = os.stat(p)
+                    was = moved.get((os.path.basename(p), st.st_size,
+                                     str(int(st.st_mtime))), ())
+                except OSError:
+                    was = ()
+                if len(was) == 1 and store.rename_file(was[0], rel):
+                    moved.pop((os.path.basename(p), st.st_size,
+                               str(int(st.st_mtime))))
+                    carried += 1
+                    JOB['done'] += 1
+                    if carried % 500 == 0:
+                        store.commit()
+                    continue
             r = mediacheck.inspect(p, want_hash)
             store.add_file(rel, r)
             n += 1
@@ -287,6 +329,9 @@ def run_baseline(root, want_hash=False, resume=True):
                 # Sample CPU, memory, disk I/O for the UI.
                 s = sample_stats()
                 JOB.update(s)
+        if not _stop.is_set():
+            for k in gone:
+                store.drop_file(k)
         store.commit()
         # Final stats.
         s = sample_stats()
@@ -294,6 +339,10 @@ def run_baseline(root, want_hash=False, resume=True):
         if not _stop.is_set():
             JOB['note'] = ('%d files, %d inspected, %d unchanged'
                            % (JOB['total'], n, JOB['skipped']))
+            if carried:
+                JOB['note'] += ', %d moved' % carried
+            if len(gone) > carried:
+                JOB['note'] += ', %d gone' % (len(gone) - carried)
     finally:
         JOB.update({'running': False, 'phase': 'idle', 'rate': 0.0})
         job_save()
@@ -530,6 +579,72 @@ def rel_to_archive(p):
     return os.path.relpath(p, a) if p.startswith(a + os.sep) else p
 
 
+def still_there(rel):
+    """Is a file of the manifest where it was? Only a clear no counts: a
+    folder that can't be read or a drive that isn't mounted proves nothing.
+    Folders that no longer count as the archive do count as a no."""
+    if rel.split('/')[0] in EXCLUDE and '/' in rel:
+        return False
+    if not os.path.isdir(ARCHIVE) or not os.listdir(ARCHIVE):
+        return True
+    try:
+        os.lstat(os.path.join(ARCHIVE, rel))
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def present(row, want_hash=False):
+    """A row of the manifest as the file is now, or None if it is gone. A
+    file that moved must never stand in the way of its own copy."""
+    rel = row['path']
+    if not still_there(rel):
+        store.drop_file(rel)
+        return None
+    p = archive_file(rel)
+    if not p:
+        return None
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    if (st.st_size == row['size'] and str(int(st.st_mtime)) == str(row['mtime'])
+            and (row['sha256'] or not want_hash)):
+        return dict(row)
+    now = mediacheck.inspect(p, True)
+    if now['verdict'] == 'ERROR':
+        return None
+    store.add_file(rel, now)
+    return dict(now, path=rel, ident=ident_of(now))
+
+
+def same_bytes(r):
+    """Where the archive has this very file, or ''."""
+    for row in store.by_hash(r['sha256']):
+        now = present(row, True)
+        if now and now['sha256'] == r['sha256']:
+            return now['path']
+    for row in store.unhashed_like(r):
+        now = present(row, True)
+        if now and now['sha256'] == r['sha256']:
+            return now['path']
+    return ''
+
+
+def same_frame(r):
+    """The archive's version of this camera frame, or ''. The raw and the
+    jpeg of one shot are two files that belong together, not a conflict."""
+    ext = os.path.splitext(r['rel'])[1].lower()
+    for row in store.by_ident(r['ident']):
+        if os.path.splitext(row['path'])[1].lower() == ext:
+            now = present(row)
+            if now and now['ident'] == r['ident']:
+                return now['path']
+    return ''
+
+
 def archive_file(rel):
     """Full path of a file in the manifest, or None if it is gone or if it
     is not (or no longer) inside the archive."""
@@ -597,6 +712,37 @@ def walk_files(root, exclude_top=True):
     return out
 
 
+def drops():
+    """The drop folders there are, as (folder, name for the page)."""
+    out = [(DROP, os.path.basename(DROP.rstrip('/')) or DROP)]
+    own = os.path.join(ARCHIVE, INCOMING)
+    if INCOMING and os.path.isdir(own) and \
+            os.path.realpath(own) != os.path.realpath(DROP):
+        out.insert(0, (own, INCOMING))
+    return out
+
+
+def dropped(left=None):
+    """(folder, file) of everything waiting. What belongs to an app as one
+    thing stays out; `left` collects the names of those."""
+    out = []
+    for top, _ in drops():
+        for d, dirs, names in os.walk(top):
+            keep = []
+            for x in sorted(dirs):
+                if x.lower().endswith(BUNDLES):
+                    if left is not None:
+                        left.append(os.path.relpath(os.path.join(d, x), top))
+                elif x not in ('.Trashes', '.Spotlight-V100', '@Recycle',
+                               '.@__thumb', '.fseventsd', '.TemporaryItems'):
+                    keep.append(x)
+            dirs[:] = keep
+            out += [(top, os.path.join(d, x)) for x in sorted(names)
+                    if x not in ('.DS_Store', 'Thumbs.db')
+                    and not x.startswith('._')]
+    return out
+
+
 def safe_move(src, dst, expect_sha=''):
     """Move src->dst. Verifies before removing the source. Returns method."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -633,18 +779,31 @@ def safe_move(src, dst, expect_sha=''):
 
 # ------------------------------------------------------------------ planner
 
-def plan_batch(bid, root, items_out=None):
-    """Inspect every file under root and decide what should happen to it."""
-    paths = walk_files(root, exclude_top=False)
+def plan_batch(bid, root=None, items_out=None):
+    """Inspect every file that was dropped, or every file under root, and
+    decide what should happen to it."""
+    paths = [(root, p) for p in walk_files(root, exclude_top=False)] \
+        if root else dropped()
     progress.update({'batch': bid, 'done': 0, 'total': len(paths),
                      'phase': 'inspecting'})
 
     rows = []
-    for i, p in enumerate(paths):
+    for i, (top, p) in enumerate(paths):
         r = mediacheck.inspect(p, True)          # always hash incoming
         r['src'] = p
-        r['rel'] = os.path.relpath(p, root)
+        r['rel'] = os.path.relpath(p, top)
         r['ident'] = ident_of(r)
+        r['pieces'] = ''
+        if p.lower().endswith('.arw') and r['verdict'] not in DAMAGED + ('ERROR',):
+            try:
+                bad, compared = mediacheck.raw_pieces(p)
+            except OSError:
+                bad, compared = 0, False
+            if bad:
+                r['verdict'], r['bad'] = 'SUSPECT', bad
+            else:
+                r['pieces'] = (', no damaged pieces found' if compared else
+                               ', only searched for holes: another kind of raw')
         rows.append(r)
         progress['done'] = i + 1
 
@@ -672,11 +831,16 @@ def plan_batch(bid, root, items_out=None):
                                    'requires (expected %s bytes)'
                                    % r.get('expected'),
                       'HEADER_BAD': 'structure unreadable or inconsistent',
-                      'NO_MOOV': 'video container has no moov box'}[v]
+                      'NO_MOOV': 'video container has no moov box',
+                      'SUSPECT': '%d piece%s inside the picture that '
+                                 'do%s not belong there. Copy it again while '
+                                 'the card still has it'
+                                 % (r.get('bad', 0), 's'[:r.get('bad', 0) != 1],
+                                    '' if r.get('bad', 0) != 1 else 'es')}[v]
             grp = v
 
         else:
-            existing = store.by_hash(r['sha256'])
+            existing = same_bytes(r)
             if existing:
                 act, dup_of = 'DUPLICATE', existing
                 reason = 'byte-identical to a file already in the archive'
@@ -686,19 +850,32 @@ def plan_batch(bid, root, items_out=None):
                 reason = 'byte-identical to another file in this same batch'
                 grp = 'batch'
             else:
-                same_frame = store.by_ident(r['ident'])
-                if same_frame:
-                    act, dup_of = 'CONFLICT', same_frame[0]
-                    reason = ('same camera frame as an existing file '
-                              '(%s) but different bytes' % same_frame[0])
+                other = same_frame(r)
+                if other:
+                    act, dup_of = 'CONFLICT', other
+                    reason = ('same camera frame as a file in the archive, '
+                              'but different bytes')
                     grp = 'ident'
+                    if other.lower().endswith('.arw'):
+                        try:
+                            bad, _ = mediacheck.raw_pieces(archive_file(other))
+                        except (OSError, TypeError):
+                            bad = 0
+                        if bad:
+                            grp = 'better'
+                            reason = ('the one in the archive has %d damaged '
+                                      'piece%s, and this one has none that '
+                                      'were found' % (bad, 's'[:bad != 1]))
                 elif r['fmt'] in MEDIA_FMTS:
                     dd = date_dir(r['dt'])
-                    if dd:
+                    wrong = mediacheck.clock_wrong(r['dt'], r['model'])
+                    if wrong:
+                        act, grp, reason = 'UNDATED', 'clock', wrong
+                    elif dd:
                         act = 'FILE'
                         dest = os.path.join(ARCHIVE, dd,
                                             os.path.basename(r['src']))
-                        reason = 'capture date %s' % r['dt'][:10]
+                        reason = 'capture date %s%s' % (r['dt'][:10], r['pieces'])
                     else:
                         act = 'UNDATED'
                         reason = 'no DateTimeOriginal in metadata'
@@ -764,12 +941,23 @@ def execute_batch(bid):
     errors = 0
     for n, it in enumerate(items):
         try:
-            dst = unique_dest(it['dest'])
-            safe_move(it['src'], dst, it['sha256'] or '')
-            store.journal_add(bid, it['src'], dst)
+            st = os.stat(it['src'])
+            if st.st_size != it['size'] or (it['mtime'] and
+                                            str(int(st.st_mtime)) != it['mtime']):
+                raise IOError('changed since it was checked - scan the drop '
+                              'folder again')
+            if it['choice'] == 'swap':
+                dst = swap_in(bid, it)
+            else:
+                dst = unique_dest(it['dest'])
+                safe_move(it['src'], dst, it['sha256'] or '')
+                store.journal_add(bid, it['src'], dst)
             store.set_result(it['id'], 'moved', dst)
-            if it['action'] == 'FILE':
-                store.add_file(rel_to_archive(dst), dict(it))
+            if it['action'] == 'FILE' or it['choice'] in ('file', 'swap'):
+                row = dict(it)
+                if row['verdict'] == 'SUSPECT':  # looked at and found good
+                    row['verdict'] = 'OK'
+                store.add_file(rel_to_archive(dst), row)
         except Exception as exc:                        # noqa: BLE001
             errors += 1
             store.set_result(it['id'], 'error', str(exc))
@@ -778,12 +966,66 @@ def execute_batch(bid):
             store.commit()
 
     store.commit()
-    prune_empty(DROP)
+    for top, _ in drops():
+        prune_empty(top)
     store.set_batch(bid, state='failed' if errors else 'done',
                     decided_at=int(time.time()),
                     note='%d error(s)' % errors if errors else '')
     progress['phase'] = 'done'
     return errors
+
+
+def choices(it):
+    """What can be picked for one file besides parking it."""
+    out = []
+    dated = bool(date_dir(it['dt']))
+    if it['action'] == 'CONFLICT':
+        out = ['swap', 'file']
+    elif dated and (it['verdict'] == 'SUSPECT' or it['grp'] == 'clock'):
+        out = ['file']
+    return out
+
+
+def choose(bid, item_id, choice):
+    """One file: '' parks it as planned, 'file' puts it in the archive all
+    the same, 'swap' puts it in place of the one there, 'leave' doesn't
+    touch it."""
+    it, b = store.item(item_id), store.batch(bid)
+    if not it or not b or it['batch_id'] != bid or b['state'] != 'review':
+        raise RuntimeError('that file is not waiting for a decision')
+    if choice not in ['', 'leave'] + choices(it):
+        raise RuntimeError('not possible for this file')
+    dest = os.path.join(ARCHIVE, PARK[it['action']], 'batch-%d' % bid,
+                        it['rel']) if it['action'] in PARK else it['dest']
+    if choice == 'file':
+        where = os.path.dirname(os.path.join(ARCHIVE, it['dup_of'])) \
+            if it['action'] == 'CONFLICT' else \
+            os.path.join(ARCHIVE, date_dir(it['dt']))
+        dest = unique_dest(os.path.join(where, os.path.basename(it['src'])))
+    elif choice == 'swap':
+        dest = os.path.join(ARCHIVE, it['dup_of'])
+    store.set_choice(item_id, choice, dest, choice != 'leave')
+
+
+def swap_in(bid, it):
+    """The new file takes the place of the one in the archive, which is
+    parked. Both moves are in the journal, so undo turns them around."""
+    old = archive_file(it['dup_of'])
+    if not old:
+        raise IOError('the file in the archive is gone')
+    aside = unique_dest(os.path.join(ARCHIVE, PARK['CONFLICT'],
+                                     'batch-%d' % bid, 'was in the archive',
+                                     it['dup_of']))
+    safe_move(old, aside)
+    try:
+        safe_move(it['src'], old, it['sha256'] or '')
+    except Exception:
+        safe_move(aside, old)
+        raise
+    store.journal_add(bid, old, aside)
+    store.journal_add(bid, it['src'], old)
+    store.drop_file(it['dup_of'])
+    return old
 
 
 def undo_batch(bid):
@@ -796,6 +1038,10 @@ def undo_batch(bid):
             if os.path.exists(j['dst']) and not os.path.exists(j['src']):
                 safe_move(j['dst'], j['src'])
                 store.drop_file(rel_to_archive(j['dst']))
+                rel = rel_to_archive(j['src'])
+                if rel != j['src'] and rel.split('/')[0] not in EXCLUDE:
+                    # a swap: the archive has its own version back
+                    store.add_file(rel, mediacheck.inspect(j['src'], True))
                 back += 1
         except Exception:                               # noqa: BLE001
             pass
@@ -807,7 +1053,8 @@ def undo_batch(bid):
 
 def prune_empty(root):
     for dirpath, dirnames, filenames in os.walk(root, topdown=False):
-        if os.path.abspath(dirpath) == os.path.abspath(root):
+        if os.path.abspath(dirpath) == os.path.abspath(root) or any(
+                x.lower().endswith(BUNDLES) for x in dirpath.split(os.sep)):
             continue
         try:
             if not os.listdir(dirpath):
@@ -820,10 +1067,12 @@ def prune_empty(root):
 
 def drop_signature():
     sig = []
-    for p in walk_files(DROP, exclude_top=False):
+    for _, p in dropped():
         try:
+            # Finder gives a file its full size before it has copied it over
+            # the network, so the size alone says too little.
             st = os.stat(p)
-            sig.append((p, st.st_size))
+            sig.append((p, st.st_size, st.st_mtime_ns, st.st_blocks))
         except OSError:
             pass
     return sig
@@ -851,10 +1100,165 @@ def watcher():
                 bid = store.new_batch(
                     time.strftime('%Y-%m-%d %H:%M') + ' (%d files)' % len(sig),
                     DROP)
-                plan_batch(bid, DROP)
+                plan_batch(bid)
             last, stable_since = None, 0.0
         except Exception as exc:                        # noqa: BLE001
             sys.stderr.write('watcher: %s\n' % exc)
+
+
+# ------------------------------------------------------------------- login
+
+class Login:
+    """One optional password for the page, the same way netrunner does it.
+
+    Kept next to the database as a salted scrypt hash. A signed-in browser
+    holds a random key in a cookie, and only that key's hash is stored, so
+    the file can't be used to sign in. Forgotten: delete login.json there and
+    restart the app.
+    """
+    KEEP_S, TRIES = 180 * 86400, 5
+
+    def __init__(self):
+        self.d, self.mu, self.miss = None, threading.Lock(), {}
+        self.path = os.path.join(os.path.dirname(os.path.abspath(DB)),
+                                 'login.json')
+
+    def open(self):
+        if not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = None
+        if not (isinstance(d, dict) and isinstance(d.get('salt'), str)
+                and isinstance(d.get('hash'), str)
+                and isinstance(d.get('keys'), dict)):
+            sys.stderr.write('login.json is damaged, so nobody can sign in. '
+                             'Delete it to start over.\n')
+            d = {'salt': '', 'hash': '', 'keys': {}}
+        self.d = d
+
+    @staticmethod
+    def _hash(pw, salt):
+        return hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt),
+                              n=2 ** 14, r=8, p=1).hex()
+
+    def _save(self):
+        tmp = self.path + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(self.d, f)
+        os.replace(tmp, self.path)
+
+    def _key(self):
+        k, now = os.urandom(32).hex(), time.time()
+        keys = {h: t for h, t in self.d['keys'].items() if t > now}
+        while len(keys) >= 200:
+            keys.pop(min(keys, key=keys.get))
+        keys[hashlib.sha256(k.encode()).hexdigest()] = now + self.KEEP_S
+        self.d['keys'] = keys
+        return k
+
+    def known(self, key):
+        d = self.d
+        return d is None or d['keys'].get(
+            hashlib.sha256((key or '').encode()).hexdigest(), 0) > time.time()
+
+    def _wrong(self, pw, who):
+        """'' when right, else what to say. Wrong tries lock that address
+        out, longer each time."""
+        now = time.time()
+        n, until = self.miss.get(who, (0, 0))
+        if now < until:
+            return 'Too many wrong tries. Wait %d s.' % (until - now + 1)
+        if self.d['hash'] and hmac.compare_digest(
+                self._hash(pw, self.d['salt']), self.d['hash']):
+            self.miss.pop(who, None)
+            return ''
+        if len(self.miss) > 1000:
+            self.miss.clear()
+        n += 1
+        self.miss[who] = (n, now + min(3600, 60 * 2 ** (n - self.TRIES))
+                          if n >= self.TRIES else 0)
+        return 'Wrong password.'
+
+    def enter(self, pw, who):
+        with self.mu:
+            if self.d is None:
+                return '', 'No password is set.'
+            bad = self._wrong(pw, who)
+            if bad:
+                return '', bad
+            k = self._key()
+            self._save()
+            return k, ''
+
+    def leave(self, key):
+        with self.mu:
+            if self.d and self.d['keys'].pop(
+                    hashlib.sha256((key or '').encode()).hexdigest(), None):
+                self._save()
+
+    def change(self, old, new, who):
+        """Set, change or (new is empty) remove it. Every other browser is
+        signed out."""
+        with self.mu:
+            bad = self._wrong(old, who) if self.d is not None else ''
+            if bad:
+                return '', bad
+            if not new:
+                if self.d is not None:
+                    os.remove(self.path)
+                    self.d = None
+                return '', ''
+            if len(new) < 8:
+                return '', 'Use at least 8 characters.'
+            salt, was = os.urandom(16).hex(), self.d
+            self.d = {'salt': salt, 'hash': self._hash(new, salt), 'keys': {}}
+            k = self._key()
+            try:
+                self._save()
+            except OSError as exc:
+                self.d = was
+                return '', 'It could not be saved: %s' % exc.strerror
+            return k, ''
+
+
+LOGIN = Login()
+
+LOGIN_PAGE = r"""<!doctype html><html lang=en><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=theme-color content="#05040a"><title>NZ-INGEST</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:16px;color:#d7dcff;
+  font:14px/1.5 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;background:#05040a
+  linear-gradient(rgba(0,240,255,.035) 1px,transparent 1px) 0 0/32px 32px}
+form{width:min(380px,100%);padding:24px;background:#0c0a1b;border:1px solid #00f0ff}
+h1{font:700 22px "Chakra Petch",ui-monospace,monospace;letter-spacing:.12em;color:#fff;
+  text-shadow:-2px 0 #ff2a6d,2px 0 #00f0ff}
+label{display:block;margin:18px 0 6px;color:#8a8eb3}
+input{width:100%;font:16px ui-monospace,monospace;color:#fff;background:#05040a;border:1px solid #5b5887;padding:10px}
+button{margin-top:14px;width:100%;font:700 14px "Chakra Petch",ui-monospace,monospace;letter-spacing:.14em;
+  background:#f9f002;color:#0a0812;border:0;padding:12px;cursor:pointer}
+:focus-visible{outline:2px solid #f9f002;outline-offset:2px}
+p{min-height:1.5em;margin-top:12px;color:#ff2a6d}
+</style>
+<form id=f><h1>NZ&middot;INGEST</h1><label for=pw>Password</label>
+<input id=pw type=password autocomplete=current-password autofocus>
+<button>SIGN IN</button><p id=m role=alert></p></form>
+<script>
+document.getElementById('f').onsubmit=async e=>{
+  e.preventDefault(); const m=document.getElementById('m'); m.textContent='';
+  try{
+    const r=await fetch('/api/login',{method:'POST',headers:{'X-Ingest':'1'},
+      body:new URLSearchParams({password:document.getElementById('pw').value})}), d=await r.json();
+    if(d.ok) return location.reload();
+    m.textContent=d.error;
+  }catch(x){ m.textContent="nz-ingest doesn't answer."; }
+};
+</script>"""
 
 
 # ----------------------------------------------------------------- web UI
@@ -1032,6 +1436,16 @@ code{font-family:var(--mono);color:var(--cyan);overflow-wrap:anywhere}
 .FILE{color:var(--cyan)}.QUARANTINE,.SKIP,.ERROR,.ZERO{color:var(--mag)}
 .CONFLICT,.UNDATED,.TRUNCATED,.HEADER_BAD,.NO_MOOV{color:var(--yel)}.DUPLICATE{color:var(--vio)}.OTHER{color:var(--dim)}
 .alert{border-left:3px solid var(--mag)}
+.duels{display:grid;gap:10px;margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(min(560px,100%),1fr));margin-bottom:10px}
+.duel{margin:0}.pair{display:flex;gap:10px;margin-bottom:8px}
+.duel figure{flex:1 1 0;min-width:0}.duel img,.nopic{display:block;width:100%;height:250px;object-fit:contain;background:#05040a}
+.nopic{display:grid;place-items:center;color:var(--dim)}
+.duel figcaption{margin-top:5px;font-size:12px;line-height:1.4}.duel figcaption b{display:block;color:#fff}
+.duel .row{margin-top:9px}.duel button{padding:6px 11px}button.on{background:var(--cyan);border-color:var(--cyan);color:#021014}button.on:disabled{opacity:.75}
+.pw{max-width:460px;margin:14px 0}.pw label{display:block;margin:12px 0;color:var(--dim)}
+.pw input{display:block;width:100%;margin-top:4px;font:16px var(--mono);color:#fff;background:#05040a;border:1px solid #5b5887;padding:9px}
+#pwm{min-height:1.6em;margin:10px 0;color:var(--yel)}
+#say{position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:20;max-width:min(620px,92vw);background:#1a0010;color:#fff;border:1px solid var(--mag);padding:10px 16px}
 .spin{flex:1;display:grid;place-items:center;text-align:center;min-height:0}
 .spin svg{width:min(200px,60%);max-height:220px}
 /* checking for an update: the eye takes all the room its panel has */
@@ -1063,10 +1477,11 @@ code{font-family:var(--mono);color:var(--cyan);overflow-wrap:anywhere}
 <body>
 <div class=strip id=strip role=status><b id=state>Loading</b><i id=pbar hidden></i><span id=sub></span><em>NZ&middot;INGEST</em></div>
 <main id=app></main>
+<div id=say role=alert hidden></div>
 <footer class=foot><span class=ver id=ver></span>
   <a id=back hidden>&#9666; netrunner</a>
   <div class=btns><button id=fsb hidden>&#x26F6; full screen</button><button id=savb>&#9673; screen saver</button>
-  <button id=savt title="How long without a key or the mouse until the screen saver starts"></button><button id=mot></button></div>
+  <button id=savt title="How long without a key or the mouse until the screen saver starts"></button><button id=mot></button><button id=pwb onclick="pwView()">password</button></div>
   <span class=where id=footlab></span>
   <span class=keys><span id=fskey hidden><kbd>f</kbd> full screen &middot; </span><kbd>s</kbd> screen saver</span></footer>
 <script>
@@ -1078,7 +1493,11 @@ let view={kind:'home'};
 // a signature of the state so an idle panel is not rebuilt for no reason.
 let fwCache=null, asCache=null, shCache=null, homeSig='', homeDrawn=false;
 let DS=null, JS=null, lastOk=0;          // the last /api/state and /api/job
-async function api(u,o){const r=await fetch(u,o);return r.json()}
+async function api(u,o){
+  const r=await fetch(u,o), d=await r.json();
+  if(r.status===401&&d.locked) location.reload();       // signed out elsewhere
+  return d;
+}
 
 /* ---- settings, kept in this browser ----------------------------------- */
 const SET=Object.assign({saver:10,motion:true},(()=>{
@@ -1109,6 +1528,7 @@ function setHead(d,j){
       +(d.waiting?` \u00b7 ${num(d.waiting)} in the drop folder`:'');
   $('ver').textContent='nz-ingest '+(j.version||'');
   $('footlab').textContent=(d.readonly?'read-only \u00b7 ':'')+'drop '+d.drop;
+  $('pwb').textContent=d.password?'password':'set a password'; $('pwb').classList.toggle('go',!d.password);
 }
 function setLost(){
   if(!lastOk||Date.now()-lastOk<12000) return;
@@ -1383,7 +1803,7 @@ async function home(){
   // Re-rendering an idle panel every few seconds made the firmware rack
   // flash. Only redraw when something a person would notice has changed.
   const sig=JSON.stringify([d.manifest,d.hashed,d.damaged,d.unreadable,
-    d.waiting,d.readonly,j.running,j.note,
+    d.waiting,d.readonly,j.running,j.note,d.left,d.password,
     (d.batches||[]).map(b=>[b.id,b.state,b.note])]);
   if(homeDrawn&&sig===homeSig&&(!j.running||$('phase'))) return;
   // Resolve the fetches *before* building the page, so every panel enters
@@ -1403,7 +1823,8 @@ async function home(){
       ${j.note?`<p class=p0 style="margin-top:9px">Last scan: ${E(j.note)}</p>`:''}`,{cls:'scan'});
   const drop=panel('03','Drop folder','投入',`<div class=row><div class="num ${d.waiting?'warn':''}">${d.waiting?num(d.waiting):'Empty'}</div>
       <p class="p0 grow">${d.waiting?'waiting. A batch forms on its own once copying stops, or force it now.'
-        :'Copy a card into '+E(d.drop)+' and a batch forms on its own.'}</p>
+        :'Copy a card into '+E(d.drop)+' and a batch forms on its own.'}
+      ${d.left&&d.left.length?`<br><b style="color:var(--yel)">Left alone: ${E(d.left.slice(0,3).join(', '))}${d.left.length>3?` and ${d.left.length-3} more`:''}.</b> A library is one thing and isn't taken apart.`:''}</p>
       ${d.waiting?`<button class=go onclick="act('drop_now',0)">scan drop</button>`:''}</div>`,{cls:'drop'+(d.waiting?' hot':''),r:d.readonly?'read-only, nothing moves':''});
   const batches=panel('04','Batches','一括',bs.map(b=>`<div class=bt><b>#${b.id}</b><div class=grow>${E(b.name)}
       <div class=d>${E(b.state)}${b.note?' &middot; '+E(b.note):''}</div></div>
@@ -1679,15 +2100,20 @@ async function show(id){
   if(d.state==='done'||d.state==='failed') h+=`<div class=rack><div class=row>
     <div class=grow><h3>Executed</h3><p>${d.journal} move(s) journalled.</p></div>
     <button class=hot onclick="act('undo',${d.id})">undo batch</button></div></div>`;
-  for(const g of d.groups){
+  const asks=g=>g.action==='CONFLICT'?0:g.items.some(it=>it.can.length)?1:2;          // what needs a decision first
+  for(const g of [...d.groups].sort((a,b)=>asks(a)-asks(b))){
     h+=`<h2 class=sec><span class="pill ${g.action}">${g.action}</span>
-      ${g.items.length}</h2><p class=note>${E(g.help)}</p>`;
+      ${num(g.count)}</h2><p class=note>${E(g.help)}</p>`;
     if(g.action!=='SKIP'&&d.state==='review') h+=`<p>
       <button onclick="act('approve',${d.id},'${g.action}',1)">approve group</button>
       <button onclick="act('approve',${d.id},'${g.action}',0)">skip group</button></p>`;
+    const look=g.items.filter(it=>it.action==='CONFLICT'||it.can.length), rest=g.items.filter(it=>!look.includes(it));
+    if(look.length) h+=`<div class=duels>${look.map(it=>duel(it,d)).join('')}</div>`;
+    if(g.items.length<g.count) h+=`<p class="note d">showing ${num(g.items.length)} of ${num(g.count)}</p>`;
+    if(!rest.length) continue;
     h+=`<div class="card scroll"><table><tr><th>from</th><th>to</th>
       <th>why</th><th>on</th></tr>`;
-    for(const it of g.items)
+    for(const it of rest)
       h+=`<tr><td><code>${E(it.rel)}</code>
       <div class=d>${(it.size||0).toLocaleString()} B${it.model?' · '+E(it.model):''}${it.dt?' · '+E(it.dt):''}</div></td>
       <td><code>${E(it.dest_short)}</code></td>
@@ -1697,6 +2123,59 @@ async function show(id){
   }
   full('04','Batch #'+d.id,'一括',h+'</div>');
 }
+/* ---- one file that needs eyes: the picture, or both of them, and what to do with it ---- */
+const CHOICE={
+  CONFLICT:{'':['park the new one','The archive stays as it is.'],
+    swap:['use the new one','It takes the place of the one in the archive, which is parked.'],
+    file:['keep both','The new one goes next to the one in the archive.']},
+  QUARANTINE:{'':['park it','It goes to _quarantine.'],file:['file it anyway','It goes to its date folder.']},
+  UNDATED:{'':['park it','It goes to _undated.'],file:['file it anyway','It goes to the folder of that date.']}};
+function duel(it,d){
+  const pic=(side,cap,sub)=>`<figure><a href="/api/item/${it.id}/${side}" target=_blank rel=noopener><img loading=lazy src="/api/item/${it.id}/${side}"
+    alt="${E(cap)}" onerror="this.parentNode.outerHTML='<div class=nopic>no picture to show</div>'"></a>
+    <figcaption><b>${cap}</b><code>${E(sub)}</code></figcaption></figure>`;
+  const now=it.approved?(it.choice||''):'leave', set={...CHOICE[it.action],leave:['leave it','It stays in the drop folder.']};
+  const best=it.grp==='better'?'swap':null, open=d.state==='review';
+  return `<div class="card duel"><div class=pair>${pic('new',it.action==='CONFLICT'?'New':'This file',it.rel)}${
+    it.action==='CONFLICT'?pic('old','In the archive',it.dup_of):''}</div>
+    <p>${E(it.reason)}<span class=d> &middot; ${fmtBytes(it.size)}${it.model?' &middot; '+E(it.model):''}${it.dt?' &middot; '+E(fmtDT(it.dt)):''}</span></p>
+    <div class=row role=group aria-label="What to do with ${E(it.rel)}">${Object.entries(set).filter(([k])=>!k||k==='leave'||it.can.includes(k)).map(([k,[t]])=>
+      `<button class="${k===now?'on':''}${k===best&&k!==now?' go':''}" aria-pressed=${k===now} ${open?'':'disabled'} onclick="pick(${d.id},${it.id},'${k}')">${t}</button>`).join('')}
+      <span class="note grow">${set[now][1]}</span></div></div>`;
+}
+async function pick(id,item,choice){
+  const r=await send('/api/act',{what:'choose',id,item,choice});
+  if(r.error) say(r.error);
+  show(id);
+}
+const send=(u,o)=>api(u,{method:'POST',headers:{'X-Ingest':'1'},body:new URLSearchParams(o)});
+let sayT=0;
+function say(t){ const e=$('say'); e.textContent=t; e.hidden=false; clearTimeout(sayT); sayT=setTimeout(()=>{e.hidden=true},9000); }
+
+/* ---- the password ---- */
+function pwView(msg){
+  view={kind:'password'}; homeDrawn=false;
+  const has=DS&&DS.password;
+  full('08','Password','合言葉',`<div class=body><button onclick=home()>&larr; back</button>
+    <form id=pwf class=pw><p class=note>${has?'This page asks for a password.':'Anyone on your network can open this page, approve moves and see your photos. A password stops that.'}
+      The numbers on netrunner keep working either way.</p>
+    ${has?'<label>Password now<input name=password type=password autocomplete=current-password required></label>':''}
+    <label>New password<input name=new type=password autocomplete=new-password minlength=8 ${has?'':'required'}></label>
+    <label>The same again<input name=again type=password autocomplete=new-password></label>
+    <div class=row><button class=go>${has?'change it':'set it'}</button>
+    ${has?'<button type=button class=hot id=pwx>remove it</button><button type=button id=pwo>sign out</button>':''}</div>
+    <p id=pwm role=alert>${E(msg||'')}</p>
+    <p class=note>Forgotten? Delete <code>login.json</code> next to the app's database and restart the app.</p></form></div>`);
+  const f=$('pwf'), put=t=>{$('pwm').textContent=t};
+  const go=async(o)=>{ const r=await send('/api/password',o); if(r.error) return put(r.error); DS=await api('/api/state'); setHead(DS,JS||{}); pwView(o.new?'Done. Every other browser has to sign in.':'The password is gone.'); };
+  f.onsubmit=e=>{ e.preventDefault();
+    if(!f.new.value) return put('Type a new password first.');
+    if(f.new.value!==f.again.value) return put('The two are not the same.');
+    go({password:has?f.password.value:'',new:f.new.value}); };
+  if(has){ $('pwx').onclick=()=>go({password:f.password.value,new:''});
+    $('pwo').onclick=async()=>{ await send('/api/logout',{}); location.reload(); }; }
+}
+
 // One view over the whole screen. Its scroll position survives a reload of the same view.
 let fullAt='';
 function full(n,title,jp,h){
@@ -1711,7 +2190,8 @@ async function act(what,id,action,val){
   if(what==='fw_install'){
     $('app').innerHTML=`<div class=spin><div>${imperialSvg()}<p class=note>Installing the update and restarting. The page comes back by itself.</p></div></div>`;
   }
-  await api('/api/act',{method:'POST',body});
+  const r=await api('/api/act',{method:'POST',headers:{'X-Ingest':'1'},body});
+  if(r.error) say(r.error);
   if(what==='fw_install'){ return comeBack(); }
   setTimeout(()=>view.kind==='batch'?show(view.id)
     :(view.kind==='damaged'?dmg():home()),350);
@@ -2118,7 +2598,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _cookie(self):
+        for part in self.headers.get('Cookie', '').split(';'):
+            k, _, v = part.strip().partition('=')
+            if k == 'nzingest':           # cookies don't tell ports apart
+                return v
+        return ''
+
+    # Numbers for the netrunner panel, which has no login here.
+    OPEN = ('/api/login', '/api/state', '/api/job', '/api/archive-stats')
+
     def do_GET(self):
+        path = urlparse(self.path).path
+        self.known = LOGIN.known(self._cookie())
+        if not self.known and path not in self.OPEN:
+            if path == '/':
+                return self._send(200, LOGIN_PAGE, 'text/html; charset=utf-8')
+            return self._send(401, '{"error":"sign in first","locked":true}')
         own = store.reader()
         try:
             self._get(own)
@@ -2129,21 +2625,30 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == '/':
             return self._send(200, PAGE, 'text/html; charset=utf-8')
+        if u.path == '/api/login':
+            return self._send(200, json.dumps(
+                {'set': LOGIN.d is not None, 'in': self.known}))
         if u.path == '/api/state':
+            left = []
+            waiting = len(dropped(left))
             return self._send(200, json.dumps({
-                'drop': DROP, 'archive': ARCHIVE, 'readonly': READONLY,
+                'drop': ' or '.join(n for _, n in drops()),
+                'left': left[:20] if self.known else [],
+                'password': LOGIN.d is not None,
+                'archive': ARCHIVE, 'readonly': READONLY,
                 'manifest': store.file_count(),
                 'hashed': store.hashed_count(),
                 'damaged': store.damaged_count(),
                 'unreadable': store.unreadable_count(),
-                'waiting': len(walk_files(DROP, exclude_top=False)),
+                'waiting': waiting,
                 'progress': progress,
                 'batches': [dict(b) for b in store.batches(25)],
             }))
         if u.path == '/api/archive-stats':
             stats = store.archive_stats()
             stats['samples'] = sample_photos(
-                store, SAMPLE_FROM, time.localtime().tm_year, 12)
+                store, SAMPLE_FROM, time.localtime().tm_year, 12) \
+                if self.known else []
             return self._send(200, json.dumps(stats))
         if u.path == '/api/shape':
             return self._send(200, json.dumps(store.shape()))
@@ -2167,6 +2672,24 @@ class Handler(BaseHTTPRequestHandler):
             if not pic:
                 return self._send(404, '{"error":"no picture"}')
             return self._send(200, pic, 'image/jpeg', 3600)
+        if u.path.startswith('/api/item/'):
+            # The two sides of a decision: the new file and the archive's.
+            n, _, side = u.path[len('/api/item/'):].partition('/')
+            it = store.item(int(n)) if n.isdecimal() and len(n) < 16 else None
+            p = None
+            if it and side == 'new':
+                p = next((x for x in (it['src'], it['result_msg']) if x and
+                          os.path.isfile(x)), None)
+            elif it and side == 'old' and it['dup_of']:
+                p = archive_file(it['dup_of'])
+            pic = mediacheck.preview(p, 1400) if p else None
+            if pic:
+                return self._send(200, pic, 'image/jpeg')
+            if p and p.lower().endswith(('.heic', '.heif')) and \
+                    os.path.getsize(p) < 30 << 20:
+                with open(p, 'rb') as f:      # Safari can show these
+                    return self._send(200, f.read(), 'image/heic')
+            return self._send(404, '{"error":"no picture"}')
         if u.path == '/api/firmware':
             want = parse_qs(u.query).get('check')
             info = {'version': VERSION, 'base': UPDATE_BASE,
@@ -2187,6 +2710,7 @@ class Handler(BaseHTTPRequestHandler):
             eta = int(left / JOB['rate']) if JOB['rate'] > 0.01 else 0
             return self._send(200, json.dumps(dict(
                 JOB, elapsed=int(el), eta=eta, version=VERSION,
+                file=JOB['file'] if self.known else '',
                 pct=round(100.0 * JOB['done'] / JOB['total'], 1)
                 if JOB['total'] else 0.0)))
         if u.path == '/api/damaged':
@@ -2240,12 +2764,13 @@ class Handler(BaseHTTPRequestHandler):
             items = [dict(i) for i in store.items(bid)]
             for it in items:
                 it['dest_short'] = rel_to_archive(it['dest']) if it['dest'] else '—'
+                it['can'] = choices(it)
             for act in ('FILE', 'QUARANTINE', 'CONFLICT', 'DUPLICATE',
                         'UNDATED', 'OTHER', 'SKIP'):
                 sel = [i for i in items if i['action'] == act]
                 if sel:
                     groups.append({'action': act, 'help': ACTION_HELP[act],
-                                   'items': sel[:400]})
+                                   'count': len(sel), 'items': sel[:400]})
             return self._send(200, json.dumps({
                 'id': b['id'], 'name': b['name'], 'state': b['state'],
                 'blocked': b['blocked'], 'note': b['note'] or '',
@@ -2254,10 +2779,44 @@ class Handler(BaseHTTPRequestHandler):
             }))
         return self._send(404, '{"error":"not found"}')
 
+    def _login_post(self, path, g):
+        who, old, new = self.client_address[0], g('password')[:200], g('new')[:200]
+        try:
+            if path == '/api/logout':
+                LOGIN.leave(self._cookie())
+                key, bad = '', ''
+            elif path == '/api/password':
+                key, bad = LOGIN.change(old, new, who)
+            else:
+                key, bad = LOGIN.enter(old, who)
+        except OSError as exc:
+            key, bad = '', 'It could not be saved: %s' % exc.strerror
+        if bad:
+            return self._send(403, json.dumps({'error': bad}))
+        self.send_response(200)
+        # Not marked Secure: the page is plain http on the home network.
+        self.send_header('Set-Cookie', 'nzingest=%s; Path=/; HttpOnly; '
+                         'SameSite=Lax; Max-Age=%d'
+                         % (key, LOGIN.KEEP_S if key else 0))
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', '11')
+        self.end_headers()
+        self.wfile.write(b'{"ok":true}')
+
     def do_POST(self):
         length = int(self.headers.get('Content-Length') or 0)
-        form = parse_qs(self.rfile.read(length).decode())
+        if not 0 <= length <= 100000:
+            return self._send(413, '{"error":"too long"}')
+        form = parse_qs(self.rfile.read(length).decode('utf-8', 'replace'))
         g = lambda k: (form.get(k) or [''])[0]                # noqa: E731
+        # A page on another site can't send this header.
+        if self.headers.get('X-Ingest') != '1':
+            return self._send(403, '{"error":"reload this page first"}')
+        path = urlparse(self.path).path
+        if path in ('/api/login', '/api/logout', '/api/password'):
+            return self._login_post(path, g)
+        if not LOGIN.known(self._cookie()):
+            return self._send(401, '{"error":"sign in first","locked":true}')
         what, bid = g('what'), g('id')
         try:
             bid = int(bid)
@@ -2274,6 +2833,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif what == 'approve':
                     store.set_approval(bid, action=g('action'),
                                        approved=g('approved') == '1')
+                elif what == 'choose':
+                    choose(bid, int(g('item') or 0), g('choice'))
                 elif what == 'execute':
                     threading.Thread(target=execute_batch, args=(bid,),
                                      daemon=True).start()
@@ -2292,10 +2853,12 @@ class Handler(BaseHTTPRequestHandler):
                             'the ":ro" from the /app volume to allow updates')
                     fw_install(fw_fetch(), fw_commits())
                 elif what == 'drop_now':
-                    if walk_files(DROP, exclude_top=False):
+                    if dropped() and not any(
+                            b['state'] in ('scanning', 'review', 'executing')
+                            for b in store.batches(10)):
                         nb = store.new_batch(
                             time.strftime('%Y-%m-%d %H:%M') + ' (manual)', DROP)
-                        threading.Thread(target=plan_batch, args=(nb, DROP),
+                        threading.Thread(target=plan_batch, args=(nb,),
                                          daemon=True).start()
                 else:
                     return self._send(400, '{"error":"unknown action"}')
@@ -2373,6 +2936,7 @@ def main(argv):
     if '--plan' in args:
         return cmd_plan(args[args.index('--plan') + 1])
 
+    LOGIN.open()
     for d in (DROP, ARCHIVE):
         os.makedirs(d, exist_ok=True)
     threading.Thread(target=watcher, daemon=True).start()

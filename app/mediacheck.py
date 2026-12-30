@@ -10,10 +10,13 @@ something opened it. Size and name are metadata; they generate candidates,
 never conclusions.
 """
 
+import datetime
 import hashlib
 import os
+import re
 import struct
 import sys
+from array import array
 
 TYPE_SIZE = {1:1, 2:1, 3:2, 4:4, 5:8, 6:1, 7:1, 8:2, 9:4, 10:8, 11:4, 12:8, 13:4}
 TYPE_FMT = {1:'B', 3:'H', 4:'I', 6:'b', 8:'h', 9:'i', 13:'I'}
@@ -126,6 +129,7 @@ def walk_tiff(f, size, base=0):
         return ('HEADER_BAD', 0, meta)
 
     max_end = 0
+    taken = {}
     seen = set()
     queue = [first]
     walked = 0
@@ -148,9 +152,13 @@ def walk_tiff(f, size, base=0):
                             if isinstance(s, int) and s and s not in seen:
                                 queue.append(s)
 
-            if T_DATETIME_ORIG in entries and 'dt' not in meta:
-                meta['dt'] = _ascii(_tag_value(f, e, entries[T_DATETIME_ORIG], size, base))
-            elif T_DATETIME in entries and 'dt' not in meta:
+            # When it was taken beats when it was last saved, wherever in
+            # the file each of them turns up.
+            if T_DATETIME_ORIG in entries and 'dt' not in taken:
+                v = _ascii(_tag_value(f, e, entries[T_DATETIME_ORIG], size, base))
+                if v:
+                    taken['dt'] = meta['dt'] = v
+            if T_DATETIME in entries and 'dt' not in meta:
                 meta['dt'] = _ascii(_tag_value(f, e, entries[T_DATETIME], size, base))
             if T_MODEL in entries and 'model' not in meta:
                 meta['model'] = _ascii(_tag_value(f, e, entries[T_MODEL], size, base))
@@ -286,8 +294,76 @@ STILL_BRANDS = {b'heic', b'heix', b'heim', b'heis', b'hevc', b'hevx',
                 b'mif1', b'msf1', b'avif', b'avis', b'mia1', b'miaf'}
 
 
+def _heif_exif(f, start, end, size):
+    """Where the Exif block of a HEIC photo starts, or 0. `start` is the body
+    of its meta box: iinf says which item is the Exif one, iloc where it is."""
+    items, places = {}, {}
+    for btype, body, stop, _ in _bmff_boxes(f, start + 4, end, 9):
+        if btype not in (b'iinf', b'iloc') or stop - body > 4 << 20:
+            continue
+        f.seek(body)
+        b = f.read(stop - body)
+        if btype == b'iinf':
+            pos = 6 if b[0] == 0 else 8
+            while pos + 20 <= len(b):
+                n, kind, ver = struct.unpack('>I4sB', b[pos:pos + 9])
+                if n < 12:
+                    break
+                if kind == b'infe' and ver in (2, 3):
+                    at = pos + 12
+                    w = 2 if ver == 2 else 4
+                    num = int.from_bytes(b[at:at + w], 'big')
+                    items[num] = b[at + w + 2:at + w + 6]
+                pos += n
+        else:
+            ver, x, y = b[0], b[4], b[5]
+            osz, lsz, bsz = x >> 4, x & 15, y >> 4
+            isz = y & 15 if ver in (1, 2) else 0
+            w = 4 if ver == 2 else 2
+            pos = 6
+            num = lambda k: int.from_bytes(b[pos:pos + k], 'big')  # noqa: E731
+            count = num(w)
+            pos += w
+            for _ in range(min(count, 20000)):
+                item = num(w)
+                pos += w
+                how = 0
+                if ver in (1, 2):
+                    how = num(2) & 15
+                    pos += 2
+                pos += 2
+                base = num(bsz)
+                pos += bsz
+                parts = num(2)
+                pos += 2
+                for k in range(parts):
+                    pos += isz
+                    off = num(osz)
+                    pos += osz + lsz
+                    if k == 0 and how == 0:
+                        places[item] = base + off
+                if pos > len(b):
+                    break
+    for item, kind in items.items():
+        at = places.get(item, 0)
+        if kind == b'Exif' and 0 < at < size - 16:
+            f.seek(at)
+            skip = struct.unpack('>I', f.read(4))[0]
+            if skip < 64:
+                return at + 4 + skip
+    return 0
+
+
+# What phones and Sony cameras write into a video next to the bare UTC time
+# of the header: the local time, and which camera it was.
+LOCAL_DT = re.compile(rb'((?:19|20)\d\d)-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)')
+SONY_DT = re.compile(rb'CreationDate value="([^"]{19,30})"')
+SONY_MODEL = re.compile(rb'modelName="([^"]{2,40})"')
+
+
 def check_bmff(f, size):
     meta = {}
+    local = ''
     saw_moov = False
     saw_meta = False
     still = False
@@ -299,6 +375,25 @@ def check_bmff(f, size):
             saw_moov = True
         if btype == b'meta':
             saw_meta = True
+            if still:
+                try:
+                    at = _heif_exif(f, body, _stop, size)
+                    if at:
+                        meta.update(walk_tiff(f, size, base=at)[2])
+                except (struct.error, IndexError, OSError):
+                    pass                       # no date then; not damage
+            else:
+                f.seek(body)
+                b = f.read(min(_stop - body, 256 << 10))
+                x = SONY_DT.search(b)
+                m = LOCAL_DT.search(x.group(1) if x else b) if (
+                    x or b'com.apple.quicktime.creationdate' in b) else None
+                if m:
+                    local = '%s:%s:%s %s:%s:%s' % tuple(
+                        g.decode() for g in m.groups())
+                m = SONY_MODEL.search(b)
+                if m:
+                    meta['model'] = m.group(1).decode('ascii', 'replace')
         if btype == b'ftyp':
             f.seek(body)
             brands = f.read(min(64, max(0, _stop - body)))
@@ -318,12 +413,13 @@ def check_bmff(f, size):
                     else:
                         secs = struct.unpack('>I', v[4:8])[0]
                     if secs:
-                        import datetime
                         base = datetime.datetime(1904, 1, 1)
                         meta['dt'] = (base + datetime.timedelta(seconds=secs)) \
                             .strftime('%Y:%m:%d %H:%M:%S')
                 except (struct.error, OverflowError, ValueError):
                     pass
+    if local:
+        meta['dt'] = local
     if overrun:
         return ('TRUNCATED', 0, meta)
     if still:
@@ -487,8 +583,9 @@ def _cut_jpeg(f, off, n, orient):
     return b''.join(out)
 
 
-def preview(path):
-    """A small JPEG of a photo as bytes, or None if there is none to be had."""
+def preview(path, want=PREVIEW_MIN):
+    """A small JPEG of a photo as bytes, or None if there is none to be had.
+    `want` is the long side that is enough."""
     try:
         with open(path, 'rb') as f:
             size = os.fstat(f.fileno()).st_size
@@ -510,7 +607,7 @@ def preview(path):
             sized = sorted((_long_side(f, o, n), o, n) for o, n in found
                            if 0 < n <= PREVIEW_MAX_BYTES and o + n <= size)
             sized = [s for s in sized if s[0]]
-            best = next((s for s in sized if s[0] >= PREVIEW_MIN),
+            best = next((s for s in sized if s[0] >= want),
                         sized[-1] if sized else (0, 0, 0))
             if best[0] < PREVIEW_POOR:
                 if (fmt != 'jpeg' or size > PREVIEW_MAX_BYTES
@@ -520,6 +617,154 @@ def preview(path):
             return _cut_jpeg(f, best[1], best[2], orient)
     except (OSError, struct.error, TypeError, ValueError):   # damaged file
         return None
+
+
+# ------------------------------------------------ damaged pieces in Sony raws
+#
+# A file copied by a failing card reader or drive can have the right size and
+# a perfect header, with a 64 KB piece of something else in the middle. Name,
+# size and structure all look fine; that is how such photos stayed unnoticed
+# for six years. In Sony's compressed raw every row takes the same number of
+# bytes, so the brightness of a piece can be held against the rows above and
+# below it. It misses about one damaged piece in thirty. Other kinds of raw
+# (lossless, uncompressed) can only be searched for holes full of zeros.
+
+PIECE = 65536
+MISFIT = 4.0
+
+
+def _sony_part(b):
+    """(start, end, bytes in a row) of the compressed picture, or None."""
+    try:
+        e = {b'II': '<', b'MM': '>'}[b[:2]]
+        todo, seen = [struct.unpack_from(e + 'I', b, 4)[0]], set()
+        while todo and len(seen) < 20:
+            at = todo.pop()
+            if not at or at in seen:
+                continue
+            seen.add(at)
+            t = {}
+            for i in range(struct.unpack_from(e + 'H', b, at)[0]):
+                tag, kind, cnt, v = struct.unpack_from(e + 'HHII', b, at + 2 + 12 * i)
+                if kind == 3 and cnt == 1:
+                    v = struct.unpack_from(e + 'H', b, at + 10 + 12 * i)[0]
+                t[tag] = (cnt, v)
+            if SUBIFDS in t:
+                cnt, v = t[SUBIFDS]
+                todo += [v] if cnt == 1 else list(
+                    struct.unpack_from('%s%dI' % (e, min(cnt, 9)), b, v))
+            if t.get(T_COMPRESSION, (0, 0))[1] == 32767 and t.get(273, (0,))[0] == 1:
+                a, n, w, h = t[273][1], t[279][1], t[256][1], t[257][1]
+                if n == w * h and w % 16 == 0 and a + n <= len(b):
+                    return a, a + n, w
+    except (struct.error, KeyError, IndexError):
+        pass
+    return None
+
+
+def _apart(b, at, other, n):
+    """How much n groups of 16 pixels differ from those at `other`."""
+    def level(p):
+        x = array('I', b[p:p + 16 * n])[::4]
+        if sys.byteorder == 'big':
+            x.byteswap()
+        return [(v & 0x7FF) + (v >> 11 & 0x7FF) for v in x]
+    d = sorted(abs(x - y) for x, y in zip(level(at), level(other)))
+    d = d[:len(d) * 9 // 10]                   # one bright edge doesn't count
+    return sum(d) / max(1, len(d))
+
+
+def _misfit(b, part, p, size):
+    """How badly a piece fits what is above and below it. 1 is normal."""
+    a, z, w = part
+    s, t, n = p + (a - p) % 16, p + size, w // 16
+    t -= (t - a) % 16
+    if s - 4 * w < a or t + 4 * w > z:
+        return 0
+    n = min(n, (t - s) // 32)
+    up = (_apart(b, s, s - 2 * w, n)
+          / (_apart(b, s - 16 * n, s - 16 * n - 2 * w, n) + 4))
+    down = (_apart(b, t - 16 * n, t - 16 * n + 2 * w, n)
+            / (_apart(b, t, t + 2 * w, n) + 4))
+    return min(up, down)
+
+
+def raw_pieces(path):
+    """(number of pieces that don't belong, was the picture itself compared?)
+    Reads the whole file, about a second for a 60 MB raw."""
+    with open(path, 'rb') as f:
+        b = f.read()
+    part, zero = _sony_part(b), bytes(PIECE)
+    if not part:
+        return sum(b[p:p + PIECE] == zero for p in range(
+            PIECE * 32, len(b) - PIECE * 32, PIECE)), False
+    bad = 0
+    for p in range(0, len(b) - PIECE, PIECE):
+        if b[p:p + PIECE] == zero or _misfit(b, part, p, PIECE) > MISFIT \
+                or _misfit(b, part, p, 2 * PIECE) > MISFIT:
+            bad += 1
+    return bad, True
+
+
+# ------------------------------------------------------------- camera clocks
+#
+# A camera whose battery ran flat starts over at some date in the past, and
+# every photo after that is filed years off. A date from before the camera
+# existed gives that away. Days on which each was announced; a month of slack
+# below, so a day or two either way makes no difference. netrunner's
+# dupe_runner.py has the same list.
+
+CAME_OUT = {
+    'ILCE-7': '2013-10-16', 'ILCE-7R': '2013-10-16', 'ILCE-7S': '2014-04-06',
+    'ILCE-7M2': '2014-11-20', 'ILCE-7RM2': '2015-06-10', 'ILCE-7SM2': '2015-09-11',
+    'ILCE-7RM3': '2017-10-25', 'ILCE-7M3': '2018-02-26', 'ILCE-7RM4': '2019-07-16',
+    'ILCE-7SM3': '2020-07-28', 'ILCE-7C': '2020-09-14', 'ILCE-7M4': '2021-10-21',
+    'ILCE-7RM5': '2022-10-26', 'ILCE-7CM2': '2023-08-29', 'ILCE-7CR': '2023-08-29',
+    'ILCE-9': '2017-04-19', 'ILCE-9M2': '2019-10-03', 'ILCE-9M3': '2023-11-07',
+    'ILCE-1': '2021-01-26', 'ILCE-1M2': '2024-11-19', 'ILCE-6000': '2014-02-12',
+    'ILCE-6300': '2016-02-03', 'ILCE-6500': '2016-10-06', 'ILCE-6400': '2019-01-15',
+    'ILCE-6100': '2019-08-28', 'ILCE-6600': '2019-08-28', 'ILCE-6700': '2023-07-12',
+    'DSC-RX100': '2012-06-06', 'DSC-RX100M2': '2013-06-27', 'DSC-RX100M3': '2014-05-16',
+    'DSC-RX100M4': '2015-06-10', 'DSC-RX100M5': '2016-10-06', 'DSC-RX100M6': '2018-06-05',
+    'DSC-RX100M7': '2019-07-25', 'ZV-1': '2020-05-26', 'ZV-E10': '2021-07-27',
+    'iPhone': '2007-01-09', 'iPhone 3G': '2008-06-09', 'iPhone 3GS': '2009-06-08',
+    'iPhone 4': '2010-06-07', 'iPhone 4S': '2011-10-04', 'iPhone 5': '2012-09-12',
+    'iPhone 5c': '2013-09-10', 'iPhone 5s': '2013-09-10', 'iPhone 6': '2014-09-09',
+    'iPhone 6 Plus': '2014-09-09', 'iPhone 6s': '2015-09-09', 'iPhone 6s Plus': '2015-09-09',
+    'iPhone 7': '2016-09-07', 'iPhone 7 Plus': '2016-09-07', 'iPhone 8': '2017-09-12',
+    'iPhone 8 Plus': '2017-09-12', 'iPhone X': '2017-09-12', 'iPhone XS': '2018-09-12',
+    'iPhone XS Max': '2018-09-12', 'iPhone XR': '2018-09-12', 'iPhone 11': '2019-09-10',
+    'iPhone 11 Pro': '2019-09-10', 'iPhone 11 Pro Max': '2019-09-10',
+    'iPhone 12': '2020-10-13', 'iPhone 12 mini': '2020-10-13', 'iPhone 12 Pro': '2020-10-13',
+    'iPhone 12 Pro Max': '2020-10-13', 'iPhone 13': '2021-09-14', 'iPhone 13 mini': '2021-09-14',
+    'iPhone 13 Pro': '2021-09-14', 'iPhone 13 Pro Max': '2021-09-14', 'iPhone 14': '2022-09-07',
+    'iPhone 14 Plus': '2022-09-07', 'iPhone 14 Pro': '2022-09-07', 'iPhone 14 Pro Max': '2022-09-07',
+    'iPhone 15': '2023-09-12', 'iPhone 15 Plus': '2023-09-12', 'iPhone 15 Pro': '2023-09-12',
+    'iPhone 15 Pro Max': '2023-09-12', 'iPhone 16': '2024-09-09', 'iPhone 16 Plus': '2024-09-09',
+    'iPhone 16 Pro': '2024-09-09', 'iPhone 16 Pro Max': '2024-09-09', 'iPhone 16e': '2025-02-19',
+    'FC220': '2016-09-27', 'L1D-20c': '2018-08-23', 'FC7203': '2019-10-30', 'FC3170': '2020-04-27',
+    'FC7303': '2020-11-04', 'FC3411': '2021-04-15', 'L2D-20c': '2021-11-04', 'FC3582': '2022-05-10',
+    'FC8482': '2023-09-25',
+}
+FACTORY = {(y, 1, 1) for y in (1970, 1980, 1990, 2000, 2001)}
+
+
+def clock_wrong(dt, model):
+    """Why this date can't be right, in words, or '' when it can."""
+    m = re.match(r'(\d{4})[:/-](\d\d)[:/-](\d\d)', dt or '')
+    try:
+        d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except (AttributeError, ValueError):
+        return ''
+    if d > datetime.date.today() + datetime.timedelta(days=1):
+        return 'the date inside, %s, is in the future' % d
+    if model and (d.year, d.month, d.day) in FACTORY:
+        return 'the date inside, %s, is where a camera starts when its clock was never set' % d
+    out = CAME_OUT.get((model or '').strip())
+    if out and d < datetime.date.fromisoformat(out) - datetime.timedelta(days=30):
+        return ('the date inside is %s, but the %s only came out on %s, so its '
+                'clock was wrong' % (d, model.strip(), out))
+    return ''
 
 
 def inspect(path, want_hash):

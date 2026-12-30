@@ -111,6 +111,13 @@ class Store(object):
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.executescript(SCHEMA)
+        # Columns that came later. A database from an older version has the
+        # table already, so CREATE TABLE does not add them.
+        have = {r['name'] for r in self.db.execute('PRAGMA table_info(items)')}
+        for col, kind in (('mtime', 'TEXT'), ('choice', "TEXT DEFAULT ''")):
+            if col not in have:
+                self.db.execute('ALTER TABLE items ADD COLUMN %s %s' % (col, kind))
+        self.db.execute('CREATE INDEX IF NOT EXISTS ix_files_size ON files(size)')
         self.db.commit()
         self.fresh = first
         self.path = path
@@ -137,18 +144,24 @@ class Store(object):
         return self.db.execute(
             "SELECT COUNT(*) c FROM files WHERE sha256 <> ''").fetchone()['c']
 
+    # These three only say what the last scan saw. Files move, so whoever asks
+    # has to look whether the file is still there (ingestd.present).
+
     def by_hash(self, sha):
-        if not sha:
-            return None
-        r = self.db.execute('SELECT path FROM files WHERE sha256=? LIMIT 1',
-                            (sha,)).fetchone()
-        return r['path'] if r else None
+        return self.db.execute('SELECT * FROM files WHERE sha256=?',
+                               (sha,)).fetchall() if sha else []
 
     def by_ident(self, ident):
-        if not ident:
-            return []
-        return [r['path'] for r in self.db.execute(
-            'SELECT path FROM files WHERE ident=? LIMIT 8', (ident,))]
+        return self.db.execute('SELECT * FROM files WHERE ident=? LIMIT 50',
+                               (ident,)).fetchall() if ident else []
+
+    def unhashed_like(self, row, limit=40):
+        """Files that could be the same as this one, but whose content was
+        never read: same size, and not a different time taken."""
+        return self.db.execute(
+            "SELECT * FROM files WHERE size=? AND coalesce(sha256,'')=''"
+            " AND (coalesce(dt,'')='' OR ?='' OR dt=?) LIMIT ?",
+            (row['size'], row['dt'], row['dt'], limit)).fetchall()
 
     # Damage and unreadability are different claims and are counted
     # separately. A file that could not be opened is UNKNOWN, not broken;
@@ -315,14 +328,24 @@ class Store(object):
     def add_item(self, bid, it):
         self.db.execute(
             'INSERT INTO items (batch_id,src,rel,size,fmt,verdict,dt,model,'
-            ' serial,imgnum,sha256,ident,action,dest,reason,dup_of,grp,approved)'
-            ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            ' serial,imgnum,sha256,ident,action,dest,reason,dup_of,grp,approved,'
+            ' mtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (bid, it['src'], it.get('rel'), it.get('size'), it.get('fmt'),
              it.get('verdict'), it.get('dt'), it.get('model'),
              it.get('serial'), it.get('imgnum'), it.get('sha256'),
              it.get('ident'), it.get('action'), it.get('dest'),
              it.get('reason'), it.get('dup_of'), it.get('grp'),
-             1 if it.get('approved', True) else 0))
+             1 if it.get('approved', True) else 0, it.get('mtime')))
+
+    def item(self, item_id):
+        return self.db.execute('SELECT * FROM items WHERE id=?',
+                               (item_id,)).fetchone()
+
+    def set_choice(self, item_id, choice, dest, approved):
+        self.db.execute(
+            'UPDATE items SET choice=?, dest=?, approved=? WHERE id=?',
+            (choice, dest, 1 if approved else 0, item_id))
+        self.db.commit()
 
     def items(self, bid, action=None):
         if action:
@@ -352,6 +375,9 @@ class Store(object):
         else:
             self.db.execute('UPDATE items SET approved=? WHERE batch_id=?',
                             (v, bid))
+        # What was left alone one by one stays so.
+        self.db.execute("UPDATE items SET approved=0 WHERE batch_id=? AND"
+                        " choice='leave'", (bid,))
         self.db.commit()
 
     def set_result(self, item_id, result, msg=''):
@@ -371,6 +397,10 @@ class Store(object):
     def journal_clear(self, bid):
         self.db.execute('DELETE FROM journal WHERE batch_id=?', (bid,))
         self.db.commit()
+
+    def rename_file(self, old, new):
+        return self.db.execute('UPDATE OR IGNORE files SET path=? WHERE path=?',
+                               (new, old)).rowcount
 
     def drop_file(self, rel):
         self.db.execute('DELETE FROM files WHERE path=?', (rel,))

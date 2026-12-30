@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.8.0] - 2026-12-30
+
+### Added
+
+* `_Incoming` in the archive folder is a second drop folder when it exists (`NZ_INCOMING`, empty switches it off).
+* Damaged pieces inside Sony's compressed raws are found on arrival. The file is quarantined, so the card can be copied again. It misses about one in thirty, and other raws are only searched for holes.
+* A date that can't be right (in the future, where a camera starts without its clock set, or before the camera came out) is asked about instead of filed.
+* A conflict shows both pictures side by side, with park, use the new one, keep both, or leave it. If the one in the archive is the damaged one, it says so. Undo turns every choice around.
+* An optional password (button at the bottom). `/api/state`, `/api/job` and `/api/archive-stats` keep answering without it, with numbers only. Forgotten: delete `login.json` next to the database and restart.
+* HEIC photos, iPhone videos and Sony videos are filed by the time on their own clock.
+* Tests: `python3 -m unittest discover tests`.
+
+### Changed
+
+* Groups that need a decision come first in a batch.
+* Changing anything needs the header `X-Ingest: 1`, so another website can't press buttons here.
+* Photo libraries and similar app bundles in a drop folder are left alone and named.
+* A copy over the network has to be finished on disk, not just at full size, before a batch forms, and a file that changed after the check isn't moved.
+
+### Fixed
+
+* A photo that was moved out of the archive and dropped again was parked as a duplicate of its own old entry. A scan now forgets files that are gone and follows files that moved, and nothing is called a duplicate before the other file was looked at.
+
 ## \[1.7.2] - 2026-12-30
 
 ### Changed

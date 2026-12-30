@@ -147,6 +147,7 @@ Set these environment variables to customize behavior:
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `NZ_DROP` | `/drop` | Drop folder path |
+| `NZ_INCOMING` | `_Incoming` | Folder inside the archive that is a drop folder too, when it exists |
 | `NZ_ARCHIVE` | `/archive` | Archive root path |
 | `NZ_DB` | `/data/ingest.db` | SQLite database path |
 | `NZ_PORT` | `8077` | Web UI port |
