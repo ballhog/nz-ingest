@@ -317,5 +317,59 @@ class Web(Base):
                                          % (self.bid, r['id']))[0], 400)
 
 
+class NeedsALook(Base):
+    """False alarms off the list, real ones on it"""
+
+    def check(self, data, name='x.mp4'):
+        put('arc/' + name, data)
+        return mc.inspect(os.path.join(T, 'arc', name), False)['verdict']
+
+    def test_block_behind_a_video(self):
+        box = lambda kind, n: struct.pack('>I', n + 8) + kind + b'\0' * n     # noqa: E731
+        video = box(b'ftyp', 16) + box(b'mdat', 5000) + box(b'moov', 100)
+        block = b'\x7f\xff\xff\xffrest' * 500
+        block += b'\0' * 38 + struct.pack('<I', len(block) + 78) + b'\0' * 4 + mc.INSTA360
+        self.assertEqual(self.check(video), 'OK')
+        self.assertEqual(self.check(video + block), 'OK')
+        self.assertEqual(self.check(video + block[:-32] + b'x' * 32), 'TRUNCATED')      # not that camera's mark
+        self.assertEqual(self.check((video + block)[:3000]), 'TRUNCATED')
+        self.assertEqual(self.check(video[:-50] + block), 'TRUNCATED')                  # the video itself is short
+        self.assertEqual(self.check(box(b'ftyp', 16) + box(b'mdat', 5000) + block), 'NO_MOOV')
+        odd = block[:-40] + struct.pack('<I', 1 << 31) + block[-36:]
+        self.assertEqual(self.check(video + odd), 'TRUNCATED')
+
+    def test_zeros_behind_a_picture(self):
+        head = b'\xff\xd8\xff\xe1\0\x10' + b'Exif\0\0' + b'thum\xff\xd9' + b'\0\0'
+        pic = head + b'\xff\xda\0\x04ab' + b'data' * 50000
+        for pad in (0, 5000, 70000, (1 << 20) - 1, (1 << 20) * 3 + 7):
+            want = 'OK' if not pad else 'TRAILING'
+            self.assertEqual(self.check(pic + b'\xff\xd9' + b'\0' * pad, 'a.jpg'), want)
+            self.assertEqual(self.check(pic + b'\0' * pad, 'a.jpg'), 'TRUNCATED')
+        self.assertEqual(self.check(head + b'\0' * 200000, 'a.jpg'), 'TRUNCATED')        # only the thumbnail arrived
+
+    def test_empty_files(self):
+        lib = 'arc/Some.photoslibrary/'
+        normal = ['private/x/lock', 'database/a.sqlite-wal', 'resources/b.plj']
+        real = ['resources/c.jpg', 'originals/1/noname', 'Masters.legacy/2017/d', 'originals/1/e.mov']
+        for p in normal + real:
+            put(lib + p, b'')
+        put('arc/2020/f.arw', b''), put('arc/2020/notes.txt', b'')
+        m.run_baseline(T + '/arc')
+        self.assertEqual({r['path'] for r in m.store.damaged_files('ZERO')},
+                         {'Some.photoslibrary/' + p for p in real} | {'2020/f.arw', '2020/notes.txt'})
+
+    def test_recheck_at_start(self):
+        jpg('arc/2020/good.jpg', '2020:01:01 10:00:00')
+        put('arc/2020/bad.jpg', b'\xff\xd8\xff\xda\0\x02abc')
+        jpg('arc/2020/changed.jpg', '2020:01:01 11:00:00')
+        m.run_baseline(T + '/arc', True)
+        m.store.db.execute("UPDATE files SET verdict='TRUNCATED'")
+        m.store.db.execute("UPDATE files SET size=1 WHERE path LIKE '%changed%'")
+        sha = m.store.db.execute("SELECT sha256 FROM files WHERE path='2020/good.jpg'").fetchone()[0]
+        self.assertEqual(m.recheck(), 1)
+        self.assertEqual({r['path'] for r in m.store.damaged_files()}, {'2020/bad.jpg', '2020/changed.jpg'})
+        self.assertEqual(m.store.by_hash(sha)[0]['verdict'], 'OK')
+
+
 if __name__ == '__main__':
     unittest.main()

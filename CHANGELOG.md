@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.8.1] - 2026-12-31
+
+### Fixed
+
+* Insta360 videos were called cut short. The camera writes its motion data behind the end of the video, outside the format; the check now stops where the video ends. One that is really cut short has lost that block and is still found.
+* JPEGs that a phone rounded up with a long run of zeros were called cut short.
+* Empty files that photo and video apps keep inside their own libraries are no longer on the list of files that need a look. Empty photos and videos in there still are, and so is anything empty among the originals.
+* The files on that list are checked again at every start, so a better check clears them without a full rescan.
+
 ## \[1.8.0] - 2026-12-30
 
 ### Added

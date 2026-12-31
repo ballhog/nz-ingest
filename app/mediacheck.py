@@ -201,7 +201,7 @@ def check_jpeg(f, size):
         return ('HEADER_BAD', 0, meta)
 
     # EXIF lives in an APP1 segment holding a complete TIFF structure
-    pos = 2
+    pos, picture = 2, 0
     while pos + 4 <= size:
         f.seek(pos)
         b = f.read(4)
@@ -220,6 +220,7 @@ def check_jpeg(f, size):
                 _, _, m = walk_tiff(f, size, base=pos + 10)
                 meta.update(m)
         if marker == 0xDA:                 # start of scan; metadata is behind us
+            picture = pos + 2 + seglen
             break
         pos += 2 + seglen
 
@@ -235,6 +236,20 @@ def check_jpeg(f, size):
         return ('OK', size, meta)
     if b'\xff\xd9' in buf:
         return ('TRAILING', size - (len(buf) - buf.rfind(b'\xff\xd9') - 2), meta)
+    # Some phones round a large picture up with zeros, further than the search
+    # above looks. It is whole if the last thing before those zeros is EOI,
+    # and not the one of the small picture in the metadata.
+    end = size
+    while end and not buf.strip(b'\0'):
+        end = max(0, end - HASH_CHUNK)
+        f.seek(end)
+        buf = f.read(HASH_CHUNK)
+    end = max(0, end - 1)                      # FF D9 may be split in two
+    f.seek(end)
+    buf = f.read(HASH_CHUNK + 1)
+    end += len(buf.rstrip(b'\0'))
+    if buf.rstrip(b'\0').endswith(b'\xff\xd9') and 0 < picture < end:
+        return ('TRAILING', end, meta)
     return ('TRUNCATED', 0, meta)
 
 
@@ -361,15 +376,32 @@ SONY_DT = re.compile(rb'CreationDate value="([^"]{19,30})"')
 SONY_MODEL = re.compile(rb'modelName="([^"]{2,40})"')
 
 
+INSTA360 = b'8db42d694ccc418790edff439fe026bf'
+
+
+def _movie_end(f, size):
+    """Where the boxes of a video end. Insta360 cameras write their motion
+    data behind the last box, outside the format: it ends in a fixed mark,
+    with its own length 40 bytes before that."""
+    if size > 78:
+        f.seek(size - 78)
+        b = f.read(78)
+        n = struct.unpack('<I', b[38:42])[0]
+        if b.endswith(INSTA360) and 78 <= n < size:
+            return size - n
+    return size
+
+
 def check_bmff(f, size):
     meta = {}
+    end = _movie_end(f, size)
     local = ''
     saw_moov = False
     saw_meta = False
     still = False
     overrun = False
-    for btype, body, _stop, declared_end in _bmff_boxes(f, 0, size):
-        if declared_end > size:
+    for btype, body, _stop, declared_end in _bmff_boxes(f, 0, end):
+        if declared_end > end:
             overrun = True
         if btype == b'moov':
             saw_moov = True

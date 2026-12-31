@@ -63,7 +63,7 @@ PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.8.0'
+VERSION = '1.8.1'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -97,6 +97,9 @@ BUNDLES = ('.photoslibrary', '.aplibrary', '.photolibrary', '.migratedphotolibra
            '.bundle', '.sparsebundle', '.logicx', '.band', '.backupdb')
 
 DAMAGED = ('ZERO', 'TRUNCATED', 'HEADER_BAD', 'NO_MOOV', 'SUSPECT')
+PICTURES = {'.jpg', '.jpeg', '.png', '.heic', '.heif', '.gif', '.tif', '.tiff', '.bmp', '.webp', '.dng', '.arw', '.sr2',
+            '.cr2', '.cr3', '.crw', '.nef', '.nrw', '.orf', '.raf', '.rw2', '.srw', '.pef', '.raw', '.psd', '.mov',
+            '.mp4', '.m4v', '.avi', '.mts', '.m2ts', '.mpg', '.mpeg', '.dv', '.3gp', '.insv', '.insp', '.wmv', '.mkv'}
 MEDIA_FMTS = ('tiff', 'jpeg', 'png', 'bmff')
 
 # Pictures shown on the page are taken from this year on.
@@ -127,7 +130,9 @@ VERDICT_HELP = {
     'ZERO': 'Zero bytes — the file holds nothing. For a photo that means it '
             'never arrived, and no copy or replica can bring it back. For '
             'source code and placeholders an empty file is often correct, so '
-            'check what kind of file it is before reading anything into it.',
+            'check what kind of file it is before reading anything into it. '
+            'The empty files that photo and video apps keep inside their own '
+            'libraries are left out, unless it is a photo or video.',
     'TRUNCATED': 'Shorter than its own metadata says it should be — read from '
                  'the file\'s header, not guessed from its size. The embedded '
                  'preview often still displays, which is how this hides in a '
@@ -245,6 +250,36 @@ def job_load():
         return {}
 
 
+def judged(rel, row):
+    """Apps keep empty files inside their libraries: locks, logs that were
+    written out, markers. Those are as they should be, a photo isn't."""
+    parts = rel.lower().split('/')
+    at = next((i for i, d in enumerate(parts[:-1]) if d.endswith(BUNDLES)), None)
+    if (row['verdict'] == 'ZERO' and at is not None
+            and os.path.splitext(parts[-1])[1] not in PICTURES
+            and not any(d in ('originals', 'original media') or d.startswith('masters')
+                        for d in parts[at + 1:-1])):
+        row['verdict'] = 'EMPTY'
+    return row
+
+
+def recheck():
+    """Look again at the files on the list of those that need a look, at every
+    start: a newer version may know better, and a scan skips what is unchanged."""
+    n = 0
+    for r in store.damaged_files(limit=100000):
+        p = archive_file(r['path'])
+        now = p and judged(r['path'], mediacheck.inspect(p, False))
+        if (now and now['verdict'] not in ('ERROR', r['verdict'])
+                and (now['size'], now['mtime']) == (r['size'], str(r['mtime']))):
+            store.add_file(r['path'], dict(now, sha256=r['sha256']))
+            n += 1
+    store.commit()
+    if n:
+        sys.stderr.write('%d files are off the list of those that need a look\n' % n)
+    return n
+
+
 def run_baseline(root, want_hash=False, resume=True):
     """Inspect every file under root into the manifest.
 
@@ -317,7 +352,7 @@ def run_baseline(root, want_hash=False, resume=True):
                     if carried % 500 == 0:
                         store.commit()
                     continue
-            r = mediacheck.inspect(p, want_hash)
+            r = judged(rel, mediacheck.inspect(p, want_hash))
             store.add_file(rel, r)
             n += 1
             JOB['done'] += 1
@@ -2940,6 +2975,7 @@ def main(argv):
     for d in (DROP, ARCHIVE):
         os.makedirs(d, exist_ok=True)
     threading.Thread(target=watcher, daemon=True).start()
+    threading.Thread(target=recheck, daemon=True).start()
 
     # A scan that was running when this process last died resumes itself.
     prev = job_load()
