@@ -136,12 +136,12 @@ For each file, nz-ingest:
 
 | Action | Meaning |
 |--------|---------|
-| **FILE** | New photo. Sorted into `/archive/YYYY/MM/DD/` by capture date. |
+| **FILE** | New photo. Sorted into `/archive/YYYY/MM/DD/` by the day it was taken, else the date in its name, else the day it was last saved. An `.xmp` or `.aae` goes along with its photo. |
 | **QUARANTINE** | Damaged: truncated, corrupted header, no moov box, zero bytes. Parked in `_quarantine/`. |
 | **DUPLICATE** | Byte-identical to a file already in the archive. Parked in `_duplicates/`. |
 | **CONFLICT** | Same camera frame (serial+imagenumber+datetime) as an archive file, but different bytes. Parked in `_conflicts/`. Inspect to keep the better version. |
-| **UNDATED** | No DateTimeOriginal metadata; can't sort by date. Parked in `_undated/`. |
-| **OTHER** | Sidecar (XMP, THM, JSON) with no matching media file in the batch; parked in `_undated/`. |
+| **UNDATED** | No date inside or in the name; can't sort by date. Parked in `_undated/`. |
+| **OTHER** | Sidecar (XMP, AAE, THM, JSON) with no matching media file in the batch, parked in `_undated/`, or one whose photo is parked, next to that photo. |
 | **SKIP** | Unreadable (permissions, I/O error). Not moved; logged for manual inspection. |
 
 ### Resumable Scans

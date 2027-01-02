@@ -195,6 +195,108 @@ class Clock(Base):
         self.assertTrue(self.has('arc/2019/01/01/a.jpg'))
 
 
+class Days(Base):
+    """Taken beats the name, the name beats last saved, and the drive's own
+    date never counts."""
+    def saved(self, path, dt):
+        a = b'Exif\0\0' + tiff([(306, 2, dt.encode() + b'\0')], [(0x9000, 4, 0)])
+        put(path, b'\xff\xd8\xff\xe1' + struct.pack('>H', len(a) + 2) + a
+            + b'\xff\xda\0\x02' + path.encode() * 50 + b'\xff\xd9')
+
+    def test_order(self):
+        jpg('drop/IMG_20220815_1.jpg', '2021:03:04 10:00:00')
+        self.saved('drop/IMG-20220816-WA1.jpg', '2024:06:25 10:00:00')
+        self.saved('drop/saved.jpg', '2024:06:25 10:00:00')
+        self.saved('drop/IMG_20220817.jpg', '2091:06:25 10:00:00')
+        self.saved('drop/odd.jpg', '2091:06:25 10:00:00')
+        jpg('drop/none.jpg', '')
+        r = self.plan()
+        day = lambda n: os.path.relpath(os.path.dirname(r[n]['dest']), T + '/arc')
+        self.assertEqual(day('IMG_20220815_1.jpg'), '2021/03/04')
+        self.assertEqual(day('IMG-20220816-WA1.jpg'), '2022/08/16')
+        self.assertEqual(day('saved.jpg'), '2024/06/25')
+        self.assertIn('last saved', r['saved.jpg']['reason'])
+        self.assertEqual(day('IMG_20220817.jpg'), '2022/08/17')
+        self.assertEqual([r[n]['action'] for n in ('odd.jpg', 'none.jpg')], ['UNDATED'] * 2)
+
+
+class Sides(Base):
+    """.xmp and .aae files stay with their photo, whatever happens to it."""
+    HERE = b'<x exif:GPSLatitude="42,21.5N"/>'
+
+    def go(self, **choices):
+        r = self.plan()
+        for n, c in choices.items():
+            m.choose(self.bid, r[n + '.jpg']['id'], c)
+        self.assertEqual(m.execute_batch(self.bid), 0)
+        return r
+
+    def tree(self, top='arc'):
+        return sorted(os.path.relpath(os.path.join(d, f), os.path.join(T, top))
+                      for d, _, fs in os.walk(os.path.join(T, top)) for f in fs)
+
+    def test_new_photo_under_another_name(self):
+        jpg('arc/2024/05/01/a.jpg', '2024:05:01 10:00:00', b'1')
+        put('arc/2024/05/01/a.xmp', b'other')
+        self.scan()
+        jpg('drop/a.jpg', '2024:05:01 11:00:00', b'2')
+        for n in ('a.xmp', 'a.jpg.xmp', 'a.AAE'):
+            put('drop/' + n, self.HERE)
+        self.go()
+        self.assertEqual(self.tree(), sorted('2024/05/01/' + n for n in (
+            'a.jpg', 'a.xmp', 'a_1.jpg', 'a_1.xmp', 'a_1.jpg.xmp', 'a_1.AAE')))
+        m.undo_batch(self.bid)
+        self.assertEqual(self.tree('drop'), ['a.AAE', 'a.jpg', 'a.jpg.xmp', 'a.xmp'])
+
+    def test_same_location_twice(self):
+        """Two photos from one place can have identical .xmp files."""
+        for n in 'ab':
+            jpg('drop/%s.jpg' % n, '2024:05:01 10:00:00', n.encode())
+            put('drop/%s.xmp' % n, self.HERE)
+        self.go()
+        self.assertEqual(self.tree(), ['2024/05/01/' + n for n in (
+            'a.jpg', 'a.xmp', 'b.jpg', 'b.xmp')])
+
+    def test_duplicates(self):
+        for n in 'abc':
+            jpg('arc/2024/05/01/%s.jpg' % n, '2024:05:01 10:00:00', n.encode())
+            jpg('drop/x%s.jpg' % n, '2024:05:01 10:00:00', n.encode())
+            put('drop/x%s.xmp' % n, self.HERE)
+        put('arc/2024/05/01/b.xmp', self.HERE)
+        put('arc/2024/05/01/c.jpg.xmp', b'tags')
+        self.scan()
+        r = self.go()
+        with open(T + '/arc/2024/05/01/a.xmp', 'rb') as f:       # it had none
+            self.assertEqual(f.read(), self.HERE)
+        self.assertIn('the same', r['xb.xmp']['reason'])
+        self.assertIn('only this one says where', r['xc.xmp']['reason'])
+        p = '_duplicates/batch-%d/' % self.bid
+        self.assertEqual([x for x in self.tree() if x[0] == '_'], [p + n for n in (
+            'xa.jpg', 'xb.jpg', 'xb.xmp', 'xc.jpg', 'xc.xmp')])
+
+    def test_twice_in_one_batch(self):
+        for d in ('1', '2'):
+            jpg('drop/%s/a.jpg' % d, '2024:05:01 10:00:00')
+        put('drop/2/a.xmp', self.HERE)
+        self.go()
+        self.assertEqual(self.tree(), ['2024/05/01/a.jpg', '2024/05/01/a.xmp',
+                                       '_duplicates/batch-%d/2/a.jpg' % self.bid])
+
+    def test_parked_and_chosen(self):
+        for n in 'uvw':
+            jpg('drop/%s.jpg' % n, '2019:01:01 10:00:00', n.encode(), 'ILCE-7RM5')
+            put('drop/%s.xmp' % n, self.HERE)
+        self.go(v='file', w='leave')
+        p = '_undated/batch-%d/' % self.bid
+        self.assertEqual(self.tree(), ['2019/01/01/v.jpg', '2019/01/01/v.xmp',
+                                       p + 'u.jpg', p + 'u.xmp'])
+        self.assertEqual(self.tree('drop'), ['w.jpg', 'w.xmp'])
+
+    def test_alone(self):
+        put('drop/a.xmp', self.HERE)
+        self.assertEqual(self.plan()['a.xmp']['action'], 'OTHER')
+
+
 class Raw(Base):
     def test_damage(self):
         put('good.arw', arw())

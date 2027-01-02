@@ -158,8 +158,10 @@ def walk_tiff(f, size, base=0):
                 v = _ascii(_tag_value(f, e, entries[T_DATETIME_ORIG], size, base))
                 if v:
                     taken['dt'] = meta['dt'] = v
+                    meta.pop('saved', None)
             if T_DATETIME in entries and 'dt' not in meta:
                 meta['dt'] = _ascii(_tag_value(f, e, entries[T_DATETIME], size, base))
+                meta['saved'] = True        # not when it was taken
             if T_MODEL in entries and 'model' not in meta:
                 meta['model'] = _ascii(_tag_value(f, e, entries[T_MODEL], size, base))
             if T_SERIAL in entries and 'serial' not in meta:
@@ -452,6 +454,7 @@ def check_bmff(f, size):
                     pass
     if local:
         meta['dt'] = local
+        meta.pop('saved', None)
     if overrun:
         return ('TRUNCATED', 0, meta)
     if still:
@@ -802,7 +805,7 @@ def clock_wrong(dt, model):
 def inspect(path, want_hash):
     row = {'verdict': 'ERROR', 'size': -1, 'expected': 0, 'mtime': '',
            'fmt': '', 'dt': '', 'model': '', 'serial': '', 'imgnum': '',
-           'sha256': ''}
+           'sha256': '', 'saved': False}
     try:
         st = os.stat(path)
     except OSError:
@@ -830,7 +833,7 @@ def inspect(path, want_hash):
                 v, exp, meta = ('UNKNOWN_FMT', 0, {})
             row['verdict'] = v
             row['expected'] = exp
-            for k in ('dt', 'model', 'serial', 'imgnum'):
+            for k in ('dt', 'model', 'serial', 'imgnum', 'saved'):
                 if meta.get(k):
                     row[k] = meta[k]
             if want_hash:

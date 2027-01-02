@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.8.2] - 2027-01-02
+
+### Changed
+
+* The day a photo was taken decides its folder, then the date in its name, and the date it was last saved only when there is nothing else. Until now a photo without a date taken was filed by the date an editor last saved it, and called that its capture date. The batch now says which one was used.
+* Photos without any date inside but with one in the name are filed instead of parked in `_undated`.
+
+### Fixed
+
+* `.xmp` and `.aae` files (location, tags, edits) always stay with their photo: when it is renamed, parked, left alone or filed anyway. `x.jpg.xmp` is recognized as well as `x.xmp`.
+* If a duplicate brings an `.xmp` and the archive's copy has none, the `.xmp` goes to the archive's copy. If both have one and they differ, the new one is parked with the duplicate, and the batch says when only that one holds a location.
+* Two photos with identical `.xmp` files, from the same spot, both keep theirs.
+
 ## \[1.8.1] - 2026-12-31
 
 ### Fixed

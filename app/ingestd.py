@@ -38,10 +38,12 @@ CLI
   ingestd.py --plan PATH           scan a folder, print the plan, exit
 """
 
+import datetime
 import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -63,7 +65,7 @@ PORT = int(os.environ.get('NZ_PORT', '8077'))
 SETTLE = int(os.environ.get('NZ_SETTLE', '20'))
 READONLY = os.environ.get('NZ_READONLY', '') == '1'
 
-VERSION = '1.8.1'
+VERSION = '1.8.2'
 # Where the update button pulls from - a raw-file base URL, e.g.
 #   https://raw.githubusercontent.com/<user>/nz-ingest/main/app
 # Left empty the panel simply reports that no source is configured. Nothing
@@ -100,6 +102,8 @@ DAMAGED = ('ZERO', 'TRUNCATED', 'HEADER_BAD', 'NO_MOOV', 'SUSPECT')
 PICTURES = {'.jpg', '.jpeg', '.png', '.heic', '.heif', '.gif', '.tif', '.tiff', '.bmp', '.webp', '.dng', '.arw', '.sr2',
             '.cr2', '.cr3', '.crw', '.nef', '.nrw', '.orf', '.raf', '.rw2', '.srw', '.pef', '.raw', '.psd', '.mov',
             '.mp4', '.m4v', '.avi', '.mts', '.m2ts', '.mpg', '.mpeg', '.dv', '.3gp', '.insv', '.insp', '.wmv', '.mkv'}
+# Small files next to a photo with its location, tags or edits.
+SIDE = ('.xmp', '.aae')
 MEDIA_FMTS = ('tiff', 'jpeg', 'png', 'bmff')
 
 # Pictures shown on the page are taken from this year on.
@@ -114,15 +118,17 @@ PARK = {
 }
 
 ACTION_HELP = {
-    'FILE': 'Sorted into the archive by capture date.',
+    'FILE': 'Sorted into the archive by the day it was taken. Files with its '
+            'location or edits (.xmp, .aae) stay with their photo.',
     'QUARANTINE': 'Damaged. Parked, never deleted — inspect before discarding.',
     'DUPLICATE': 'Byte-identical to a file already in the archive. Parked.',
     'CONFLICT': 'Same camera frame as an existing file but different bytes. '
                 'One of them may be damaged or edited — needs your eyes.',
-    'UNDATED': 'No capture date in the metadata, or one that cannot be right, '
+    'UNDATED': 'No date inside or in the name, or one that cannot be right, '
                'so it cannot be sorted. Parked.',
-    'OTHER': 'Not a media format this tool checks, and no media file to '
-             'accompany. Parked.',
+    'OTHER': 'Not a media format this tool checks, and no photo in the '
+             'archive to go with. Parked, next to its photo if that is '
+             'parked too.',
     'SKIP': 'Could not be read at all — usually permissions. Nothing done.',
 }
 
@@ -716,6 +722,71 @@ def date_dir(dt):
     return '%s/%s/%s' % (y, m, day)
 
 
+NAME_DATE = re.compile(r'(?<!\d)((?:19|20)\d\d)([-_. ]?)(0[1-9]|1[0-2])\2'
+                       r'(0[1-9]|[12]\d|3[01])(?!\d)')
+PLACE = re.compile(rb"""GPSLatitude\s*(?:=\s*["']|>)\s*-?\d""")
+
+
+def day_of(r):
+    """Which day a file is sorted into: when it was taken, else the date in
+    its name, else when it was last saved. -> ('2021/07/03', why) or ('', '')
+    The drive's own date never counts: often that is when it was copied."""
+    inside = date_dir(r['dt'])
+    if inside and not r.get('saved'):
+        return inside, 'taken on %s' % r['dt'][:10]
+    m = NAME_DATE.search(os.path.basename(r['src']))
+    if m:
+        try:
+            d = datetime.date(int(m[1]), int(m[3]), int(m[4]))
+            if d <= datetime.date.today() + datetime.timedelta(days=1):
+                return d.strftime('%Y/%m/%d'), \
+                    'no date taken inside, %s is in the name' % d
+        except ValueError:
+            pass
+    if inside:
+        return inside, ('no date taken inside, last saved on %s, so the day '
+                        'may be wrong' % r['dt'][:10])
+    return '', ''
+
+
+def belongs(name, photo):
+    """Does this file go with that photo? x.xmp and x.jpg.xmp do for x.jpg."""
+    return os.path.splitext(name)[0] in (photo, os.path.splitext(photo)[0])
+
+
+def beside(name, photo, home):
+    """Where a file that goes with `photo` has to lie when the photo is at
+    `home`, which may have another name by now."""
+    stem, ext = os.path.splitext(name)
+    return (home if stem == os.path.basename(photo)
+            else os.path.splitext(home)[0]) + ext
+
+
+def rival(home, name, to='', ours=()):
+    """The file of the same kind as `name` that the photo at `home` already
+    has, or ''. Both ways to name it count, and .XMP is .xmp. `ours`: files
+    that came with it just now, which only count under the very same name."""
+    folder, photo = os.path.split(home)
+    ext = os.path.splitext(name)[1].lower()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return ''
+    return next((os.path.join(folder, n) for n in names if belongs(n, photo)
+                 and os.path.splitext(n)[1].lower() == ext
+                 and (os.path.join(folder, n) not in ours or
+                      os.path.join(folder, n) == to)), '')
+
+
+def has_place(path):
+    """Does this .xmp say where the photo was taken?"""
+    try:
+        with open(path, 'rb') as f:
+            return bool(PLACE.search(f.read(1 << 20)))
+    except OSError:
+        return False
+
+
 def unique_dest(path):
     if not os.path.exists(path):
         return path
@@ -814,6 +885,87 @@ def safe_move(src, dst, expect_sha=''):
 
 # ------------------------------------------------------------------ planner
 
+def is_side(r):
+    return os.path.splitext(r['src'])[1].lower() in SIDE
+
+
+def photos_of(items, sides):
+    """{.xmp or .aae: the photos in the same folder that it goes with, the
+    ones that are filed first}"""
+    at, out = {}, {}
+    for it in items:
+        if os.path.splitext(it['src'])[1].lower() in PICTURES:
+            at.setdefault(os.path.dirname(it['src']), []).append(it)
+    for s in sides:
+        d, name = os.path.split(s['src'])
+        out[s['src']] = sorted(
+            (p for p in at.get(d, ()) if belongs(name, os.path.basename(p['src']))),
+            key=lambda p: (p['action'] == 'SKIP', p['action'] != 'FILE'))
+    return out
+
+
+def plan_side(bid, r, photo, sides):
+    """Where an .xmp or .aae goes: always with its photo.
+    -> (action, dest, reason)"""
+    name, was = os.path.basename(r['src']), os.path.basename(photo['src'])
+    if photo['action'] == 'SKIP':
+        return 'SKIP', '', 'waits here with %s' % was
+    home = photo['dest']
+    parked = os.path.join(ARCHIVE, PARK['CONFLICT'], 'batch-%d' % bid,
+                          r['rel']) if photo['action'] == 'FILE' \
+        else beside(name, was, home)
+    if photo['action'] == 'DUPLICATE':
+        home = photo['dup_of'] if os.path.isabs(photo['dup_of']) \
+            else archive_file(photo['dup_of'])
+    elif photo['action'] != 'FILE':
+        return 'OTHER', parked, 'parked with %s' % was
+    if not home:
+        return 'OTHER', parked, 'parked with %s' % was
+    to = beside(name, was, home)
+    there = rival(home, name)
+    if not there and to not in sides:
+        sides[to] = r['sha256']
+        return 'FILE', to, (
+            'stays with %s' % was if photo['action'] == 'FILE' else
+            'goes to the copy of %s in the archive, which has none' % was)
+    if sides.get(to) == r['sha256'] or there and \
+            mediacheck.inspect(there, True)['sha256'] == r['sha256']:
+        return 'OTHER', parked, 'the copy of %s that stays has the same' % was
+    why = 'the copy of %s that stays has another %s' % (
+        was, os.path.splitext(name)[1].lower())
+    if there and has_place(r['src']) and not has_place(there):
+        why += ', and only this one says where it was taken'
+    return 'OTHER', parked, why
+
+
+def side_dest(it, photos, went, items):
+    """The same once the photos have moved, and maybe by another choice or
+    under another name. None: its photo stayed, so it stays too."""
+    photos = [p for p in photos if p['src'] in went]
+    if not photos:
+        return None
+    filed = lambda p: p['action'] == 'FILE' or p['choice'] in ('file', 'swap')
+    photo = min(photos, key=lambda p: not filed(p))
+    name, was = os.path.basename(it['src']), os.path.basename(photo['src'])
+    home = went[photo['src']]
+    if filed(photo):
+        to = beside(name, was, home)
+        if not rival(home, name, to, went.values()):
+            return to
+        parked = [os.path.join(ARCHIVE, d) + os.sep for d in PARK.values()]
+        return it['dest'] if it['dest'].startswith(tuple(parked)) else \
+            os.path.join(ARCHIVE, PARK['CONFLICT'],
+                         'batch-%d' % it['batch_id'], it['rel'])
+    if photo['action'] == 'DUPLICATE' and it['action'] == 'FILE':
+        kept = next((went[p['src']] for p in items if p['src'] in went and
+                     filed(p) and p['sha256'] == photo['sha256']), None) or \
+            archive_file(photo['dup_of'])
+        to = kept and beside(name, was, kept)
+        if kept and not rival(kept, name, to, went.values()):
+            return to
+    return beside(name, was, home)
+
+
 def plan_batch(bid, root=None, items_out=None):
     """Inspect every file that was dropped, or every file under root, and
     decide what should happen to it."""
@@ -845,19 +997,36 @@ def plan_batch(bid, root=None, items_out=None):
     progress['phase'] = 'planning'
 
     # media first, so sidecars can follow a decided parent
-    rows.sort(key=lambda r: (0 if r['fmt'] in MEDIA_FMTS else 1, r['rel']))
+    rows.sort(key=lambda r: (2 if is_side(r) else
+                             0 if r['fmt'] in MEDIA_FMTS else 1, r['rel']))
 
     seen_hash = {}         # hash -> chosen dest within this batch
     decided = {}           # (dir, stem) -> dest of the media file
     planned = []
+    sides = {}             # dest -> hash of an .xmp or .aae from this batch
 
-    for r in rows:
+    # Those of a photo that is filed come first: they have the first right
+    # to the place next to it.
+    n = next((i for i, r in enumerate(rows) if is_side(r)), len(rows))
+    later = rows[n:]
+    for r in rows[:n] + [None] + later:
+        if r is None:
+            mates = photos_of(planned, later)
+            later.sort(key=lambda r: [p['action'] != 'FILE'
+                                      for p in mates.get(r['src'], [])[:1]])
+            continue
         act = reason = dup_of = grp = ''
         dest = ''
         v = r['verdict']
 
+        photo = (mates.get(r['src']) or [None])[0] if is_side(r) else None
+
         if v == 'ERROR':
             act, reason = 'SKIP', 'unreadable (permissions?) — nothing done'
+
+        elif photo:
+            act, dest, reason = plan_side(bid, r, photo, sides)
+            grp = 'side'
 
         elif v in DAMAGED:
             act = 'QUARANTINE'
@@ -902,18 +1071,18 @@ def plan_batch(bid, root=None, items_out=None):
                                       'piece%s, and this one has none that '
                                       'were found' % (bad, 's'[:bad != 1]))
                 elif r['fmt'] in MEDIA_FMTS:
-                    dd = date_dir(r['dt'])
+                    dd, why = day_of(r)
                     wrong = mediacheck.clock_wrong(r['dt'], r['model'])
-                    if wrong:
+                    if wrong and dd == date_dir(r['dt']):
                         act, grp, reason = 'UNDATED', 'clock', wrong
                     elif dd:
                         act = 'FILE'
                         dest = os.path.join(ARCHIVE, dd,
                                             os.path.basename(r['src']))
-                        reason = 'capture date %s%s' % (r['dt'][:10], r['pieces'])
+                        reason = why + r['pieces']
                     else:
                         act = 'UNDATED'
-                        reason = 'no DateTimeOriginal in metadata'
+                        reason = 'no date inside or in the name'
                 else:
                     key = (os.path.dirname(r['src']),
                            os.path.splitext(os.path.basename(r['src']))[0])
@@ -928,13 +1097,13 @@ def plan_batch(bid, root=None, items_out=None):
                         act = 'OTHER'
                         reason = 'not a checked media format'
 
-        if act != 'FILE' and act != 'SKIP':
+        if act != 'FILE' and act != 'SKIP' and not dest:
             dest = os.path.join(ARCHIVE, PARK[act], 'batch-%d' % bid, r['rel'])
 
         if dest:
             dest = unique_dest(dest)
 
-        if act == 'FILE':
+        if act == 'FILE' and not photo:
             seen_hash[r['sha256']] = dest
             if r['fmt'] in MEDIA_FMTS:
                 decided[(os.path.dirname(r['src']),
@@ -966,9 +1135,13 @@ def execute_batch(bid):
     if not b or b['state'] not in ('review', 'failed'):
         raise RuntimeError('batch %s is not awaiting execution' % bid)
 
-    items = [i for i in store.items(bid)
+    every = store.items(bid)
+    went = {i['src']: i['result_msg'] for i in every if i['result'] == 'moved'}
+    items = [i for i in every
              if i['approved'] and i['action'] != 'SKIP' and i['dest']
              and i['result'] != 'moved']
+    items.sort(key=is_side)                     # after their photos
+    mates = photos_of(every, [i for i in items if is_side(i)])
     store.set_batch(bid, state='executing')
     progress.update({'batch': bid, 'done': 0, 'total': len(items),
                      'phase': 'moving'})
@@ -976,6 +1149,12 @@ def execute_batch(bid):
     errors = 0
     for n, it in enumerate(items):
         try:
+            dest, photos = it['dest'], mates.get(it['src'])
+            if photos:
+                dest = side_dest(it, photos, went, every)
+                if not dest:                    # its photo stayed
+                    progress['done'] = n + 1
+                    continue
             st = os.stat(it['src'])
             if st.st_size != it['size'] or (it['mtime'] and
                                             str(int(st.st_mtime)) != it['mtime']):
@@ -984,11 +1163,14 @@ def execute_batch(bid):
             if it['choice'] == 'swap':
                 dst = swap_in(bid, it)
             else:
-                dst = unique_dest(it['dest'])
+                dst = unique_dest(dest)
                 safe_move(it['src'], dst, it['sha256'] or '')
                 store.journal_add(bid, it['src'], dst)
             store.set_result(it['id'], 'moved', dst)
-            if it['action'] == 'FILE' or it['choice'] in ('file', 'swap'):
+            went[it['src']] = dst
+            if (it['action'] == 'FILE' or it['choice'] in ('file', 'swap')) \
+                    if not photos else \
+                    rel_to_archive(dst).split(os.sep)[0] not in PARK.values():
                 row = dict(it)
                 if row['verdict'] == 'SUSPECT':  # looked at and found good
                     row['verdict'] = 'OK'
